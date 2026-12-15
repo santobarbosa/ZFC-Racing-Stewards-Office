@@ -277,3 +277,55 @@ test('Jarves expands short keywords into grounded long drafts with document and 
     assert.match(appSource,new RegExp(`id="${optionId}"`));
   }
 });
+
+test('Tier 1 and 2 can request published Tier 3 processes for an accessible case',()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'tier-1-user',display_name:'Alex',access_tier:1};DB.processDefinitions=[{id:'p-hr',process_code:'HR-01',title:'HR-Verfahren',purpose:'Personalprozess',category:'admin',minimum_tier:3,is_published:true}];DB.caseProcessRequests=[{id:'r-1',case_id:'case-1',process_code:'HR-01',process_title:'HR-Verfahren',requested_by_name:'Alex',requested_tier:1,status:'Tier-3-Prüfung ausstehend',created_at:'2026-12-15T10:00:00Z'}];`,context);
+  assert.equal(vm.runInContext(`canAccessPage('case-processes')`,context),true);
+  assert.equal(vm.runInContext(`canStartProcess('HR-01')`,context),false);
+  const categories=JSON.parse(JSON.stringify(vm.runInContext('processCatalogCategories()',context)));
+  assert.ok(categories.flatMap(category=>category.processes).some(process=>process.code==='HR-01'));
+  const banner=vm.runInContext(`caseProcessRequestBanner({id:'case-1'})`,context);
+  assert.match(banner,/case-process-request-banner/);
+  assert.match(banner,/HR-Verfahren/);
+  assert.match(banner,/Alex/);
+});
+
+test('Tier 3 manager metadata and custom form access are enforced by Supabase policies',()=>{
+  const context=createAppContext();
+  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261215000000_management_workflows.sql'),'utf8');
+  vm.runInContext(`AUTH.profile={id:'staff',access_tier:1};`,context);
+  assert.equal(vm.runInContext(`canAccessPage('process-management')`,context),false);
+  assert.equal(vm.runInContext(`canAccessPage('document-templates')`,context),false);
+  vm.runInContext(`AUTH.profile={id:'manager',access_tier:3,access_role:'tier3_manager'};`,context);
+  assert.equal(vm.runInContext(`canAccessPage('process-management')`,context),true);
+  assert.equal(vm.runInContext(`canAccessPage('document-templates')`,context),true);
+  assert.match(migration,/access_role in \('staff', 'tier3_manager'\)/);
+  assert.match(migration,/create policy zfc_process_definitions_tier3_insert/);
+  assert.match(migration,/create policy zfc_document_templates_tier3_insert/);
+  assert.match(migration,/create policy zfc_case_process_requests_submit/);
+  assert.match(migration,/create policy zfc_case_process_requests_review/);
+  assert.match(migration,/doc\.document_type='template-'\|\|zfc_document_templates\.id::text/);
+});
+
+test('Unpublished form templates stay available to open existing documents only',()=>{
+  const context=createAppContext();
+  vm.runInContext(`ALL_DOCUMENT_TYPES=[];`,context);
+  vm.runInContext(`DB.documentTemplates=[{id:'template-1',title:'Historisches Formular',description:'Vorlage',fields:['Eintrag'],available_tiers:[1],is_published:false}];DB.caseDocuments=[];syncDocumentTemplateTypes();`,context);
+  assert.equal(vm.runInContext(`documentTypeByKey('template-template-1')`,context),undefined);
+  vm.runInContext(`DB.caseDocuments=[{documentType:'template-template-1'}];syncDocumentTemplateTypes();`,context);
+  const type=JSON.parse(JSON.stringify(vm.runInContext(`documentTypeByKey('template-template-1')`,context)));
+  assert.equal(type.isPublished,false);
+  assert.deepEqual(type.fields,['Eintrag']);
+  const appSource=fs.readFileSync(require.resolve('../app.js'),'utf8');
+  const options=appSource.slice(appSource.indexOf('function documentOptionList('),appSource.indexOf('function pageDocumentCreate('));
+  assert.ok(options.includes('(!type.managedTemplate||type.isPublished)'));
+});
+
+test('A complete case PDF remains unavailable until approval',()=>{
+  const context=createAppContext();
+  assert.equal(vm.runInContext(`caseBundleAllowed({id:'p',processCode:'D9',processWorkflow:{approvalStatus:'Tier-3-Prüfung ausstehend'}})`,context),false);
+  assert.equal(vm.runInContext(`caseBundleAllowed({id:'p',processCode:'D9',processWorkflow:{approvalStatus:'Freigegeben'}})`,context),true);
+  assert.equal(vm.runInContext(`caseBundleAllowed({id:'legacy',status:'Offen'})`,context),false);
+  assert.equal(vm.runInContext(`caseBundleAllowed({id:'legacy',status:'Entschieden'})`,context),true);
+});

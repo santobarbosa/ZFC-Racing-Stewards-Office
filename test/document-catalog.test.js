@@ -99,6 +99,7 @@ test('Tier 3 bypasses app-state workflow restrictions for inserts and updates', 
 });
 
 test('Tier 3 can create documents for any catalog process and store their PDFs', () => {
+  const managementMigration = fs.readFileSync(require.resolve('../supabase/migrations/20261215000000_management_workflows.sql'),'utf8');
   const optionList = app.slice(
     app.indexOf('function documentOptionList('),
     app.indexOf('function pageDocumentCreate(')
@@ -111,7 +112,7 @@ test('Tier 3 can create documents for any catalog process and store their PDFs',
   );
   assert.ok(canCreate.indexOf('if(currentTier()>=3) return true;')
     < canCreate.indexOf('if(processCode&&processCode!==c.processCode)'));
-  assert.equal((app.match(/c\.caseType==='steward'&&currentTier\(\)<3/g) || []).length, 2);
+  assert.equal((app.match(/c\.caseType==='steward'&&currentTier\(\)<3/g) || []).length, 0);
 
   const creator = app.slice(
     app.indexOf('async function startCaseDocument('),
@@ -127,6 +128,8 @@ test('Tier 3 can create documents for any catalog process and store their PDFs',
   assert.match(prepareDocument, /not coalesce\(case_item->'activeProcessCodes','\[\]'::jsonb\) @> to_jsonb\(new\.process_code\)\s+and actor_tier < 3 then/);
   assert.match(prepareDocument, /not coalesce\(case_item->'activeProcessCodes','\[\]'::jsonb\) @> to_jsonb\(requirement_row->>'processCode'\)\s+and actor_tier < 3 then/);
   assert.match(prepareDocument, /case_item->>'caseType' = 'steward' and actor_tier < 3 then/);
+  assert.match(managementMigration,/new\.document_type not like ''template-%'' and case_item->>''caseType'' = ''steward''/);
+  assert.match(managementMigration,/zfc_validate_custom_template_document/);
 
   const pdfInsertPolicy = schema.slice(
     schema.indexOf('create policy zfc_case_document_pdf_insert'),

@@ -6,7 +6,7 @@ const SUPABASE_CONFIG = {
   url: 'https://ktvcwyrsayoggjiapnln.supabase.co', // Project URL, z. B. https://xxxx.supabase.co
   anonKey: 'sb_publishable_EEM214FLVj0CA3hkPq4BCg_1dFAZmvr' // anon/public key
 };
-const DB = { teams: [], drivers: [], cases: [], caseDocuments: [], caseDocumentEvents: [], transfers: [], finance: [], financeSettings: null, esportSetups: [], marketRequests: [], escalations: [], caseActivityLog: [], deletedCaseLog: [] };
+const DB = { teams: [], drivers: [], cases: [], caseDocuments: [], caseDocumentEvents: [], transfers: [], finance: [], financeSettings: null, esportSetups: [], marketRequests: [], escalations: [], caseActivityLog: [], deletedCaseLog: [], processDefinitions: [], documentTemplates: [], caseProcessRequests: [] };
 const KEYS = { teams:'zfc_teams_v1', drivers:'zfc_drivers_v1', cases:'zfc_cases_v1', transfers:'zfc_transfers_v1', finance:'zfc_finance_v1', financeSettings:'zfc_finance_settings_v1', esportSetups:'zfc_esport_setups_v1', marketRequests:'zfc_market_requests_v1', escalations:'zfc_escalations_v1', caseActivityLog:'zfc_case_activity_log_v1', deletedCaseLog:'zfc_deleted_case_log_v1', supabase:'zfc_supabase_config_v1' };
 let SUPABASE = { client:null, channel:null, applyingRemote:false, status:'Nicht verbunden', baseState:null, lastSyncError:null };
 let AUTH = { session:null, profile:null, authSubscription:null, loginIntroRequested:false };
@@ -399,7 +399,7 @@ async function initSupabase(){
     if(authState.error) throw authState.error;
     if(!authState.data.session){ AUTH.session=null; AUTH.profile=null; AUTH.loginIntroRequested=false; Object.assign(HR,{profiles:[],staffRecords:[],reviews:[],training:[],activity:[],loaded:false,error:''}); showPublicHome(); return; }
     AUTH.session=authState.data.session;
-    const profileResult=await SUPABASE.client.from('zfc_user_profiles').select('id,email,display_name,position,access_tier').eq('id',AUTH.session.user.id).single();
+    const profileResult=await SUPABASE.client.from('zfc_user_profiles').select('id,email,display_name,position,access_tier,access_role').eq('id',AUTH.session.user.id).single();
     if(profileResult.error){
       if(profileResult.error.code==='PGRST116'){
         throw new Error('Das Supabase-Konto ist angemeldet, aber das Benutzerprofil fehlt. Bitte das Supabase-Schema aus supabase_schema.sql ausführen.');
@@ -407,6 +407,16 @@ async function initSupabase(){
       throw profileResult.error;
     }
     AUTH.profile=profileResult.data;
+    const [processDefinitions,documentTemplates,caseProcessRequests]=await Promise.all([
+      SUPABASE.client.from('zfc_process_definitions').select('*').order('created_at',{ascending:true}),
+      SUPABASE.client.from('zfc_document_templates').select('*').order('created_at',{ascending:true}),
+      SUPABASE.client.from('zfc_case_process_requests').select('*').order('created_at',{ascending:false})
+    ]);
+    for(const result of [processDefinitions,documentTemplates,caseProcessRequests]) if(result.error) throw result.error;
+    DB.processDefinitions=processDefinitions.data||[];
+    DB.documentTemplates=documentTemplates.data||[];
+    DB.caseProcessRequests=caseProcessRequests.data||[];
+    syncDocumentTemplateTypes();
     TIER_CHAT={messages:[],loading:Number(AUTH.profile.access_tier)>=2,sending:false,error:'',connected:false};
     if(new URLSearchParams(location.search).get('flow')==='set-password') ROUTE={page:'set-password',id:null};
     document.getElementById('loginScreen').style.display='none';
@@ -475,6 +485,16 @@ async function initSupabase(){
         scheduleHRRefresh();
       }).on('postgres_changes',{event:'*',schema:'public',table:'zfc_hr_training'},()=>{
         scheduleHRRefresh();
+      }).on('postgres_changes',{event:'*',schema:'public',table:'zfc_process_definitions'},payload=>{
+        upsertManagedRow(DB.processDefinitions,payload,'process_code');
+        if(ROUTE.page==='process-catalog'||ROUTE.page==='process-management'||ROUTE.page.startsWith('process-')) render();
+      }).on('postgres_changes',{event:'*',schema:'public',table:'zfc_document_templates'},payload=>{
+        upsertManagedRow(DB.documentTemplates,payload);
+        syncDocumentTemplateTypes();
+        if(['document-templates','document-create','caseform'].includes(ROUTE.page)) render();
+      }).on('postgres_changes',{event:'*',schema:'public',table:'zfc_case_process_requests'},payload=>{
+        upsertManagedRow(DB.caseProcessRequests,payload);
+        if(['caseform','case-processes','process-reviews','tier-office-t3'].includes(ROUTE.page)) render();
       }).subscribe((status)=>{
         if(status==='SUBSCRIBED'){
           TIER_CHAT.connected=true;
@@ -553,7 +573,8 @@ async function handleLogin(){
 async function logout(){ if(SUPABASE.client) await SUPABASE.client.auth.signOut(); }
 function renderAccountBadge(){
   const badge=document.getElementById('accountBadge'); if(!badge||!AUTH.profile) return;
-  badge.innerHTML=`<strong>${esc(AUTH.profile.display_name||AUTH.profile.email)}</strong><span>${esc(AUTH.profile.position||'Position offen')}</span><br><span class="account-tier">Tier ${Number(AUTH.profile.access_tier)}</span><br><button class="btn account-session-action" type="button" aria-label="Abmelden" onclick="logout()">Abmelden</button>`;
+  const tierLabel=AUTH.profile.access_role==='tier3_manager'?'Tier 3 Manager':`Tier ${Number(AUTH.profile.access_tier)}`;
+  badge.innerHTML=`<strong>${esc(AUTH.profile.display_name||AUTH.profile.email)}</strong><span>${esc(AUTH.profile.position||'Position offen')}</span><br><span class="account-tier">${esc(tierLabel)}</span><br><button class="btn account-session-action" type="button" aria-label="Abmelden" onclick="logout()">Abmelden</button>`;
 }
 async function syncFinanceTransaction(t){
   if(!SUPABASE.client) return;
@@ -840,9 +861,37 @@ function processRequiredTier(code){
 }
 function canStartProcess(code){
   const tier=currentTier();
+  const managed=DB.processDefinitions.find(item=>item.process_code===code);
+  if(managed) return Boolean(managed.is_published)&&tier>=Number(managed.minimum_tier||1);
   if(tier>=3) return true;
   if(tier===2) return !TIER3_PROCESS_CODES.has(code);
   return tier===1&&TIER1_PROCESS_CODES.has(code);
+}
+function upsertManagedRow(list,payload){
+  const row=payload.new||payload.old;
+  if(!row?.id) return;
+  const index=list.findIndex(item=>item.id===row.id);
+  if(payload.eventType==='DELETE'){
+    if(index>=0) list.splice(index,1);
+    return;
+  }
+  if(index<0) list.push(row);
+  else list[index]=row;
+}
+function syncDocumentTemplateTypes(){
+  if(typeof ALL_DOCUMENT_TYPES==='undefined') return;
+  for(let index=ALL_DOCUMENT_TYPES.length-1;index>=0;index--){
+    if(String(ALL_DOCUMENT_TYPES[index].key||'').startsWith('template-')) ALL_DOCUMENT_TYPES.splice(index,1);
+  }
+  DB.documentTemplates.filter(template=>template.is_published&&(template.available_tiers||[]).map(Number).includes(currentTier())||
+    DB.caseDocuments.some(document=>document.documentType===`template-${template.id}`)).forEach(template=>{
+    ALL_DOCUMENT_TYPES.push({
+      key:`template-${template.id}`,title:template.title,group:'Prozessspezifische Unterlagen',
+      description:template.description||'Freigegebene Formularvorlage',fields:template.fields||[],
+      template:'standard',requiresApproval:false,managedTemplate:true,isPublished:Boolean(template.is_published),
+      availableTiers:(template.available_tiers||[]).map(Number)
+    });
+  });
 }
 function showAccessNotice(message){
   hideSaveToast();
@@ -952,6 +1001,16 @@ function processWorkflowPanel(c){
     ${decisionNote}<div class="process-workflow-actions"><button class="btn gold" onclick="printProcessWorkflowReport('${c.id}')">Prüf- / Übergabevermerk als PDF</button>${buttons.join('')}</div>
     ${historyRows?`<details class="process-workflow-history"><summary>Übergaben und Prüfverlauf</summary><div class="table-scroll"><table><thead><tr><th>Zeitpunkt</th><th>Aktion</th><th>Bearbeitung</th><th>Begründung / Auftrag</th></tr></thead><tbody>${historyRows}</tbody></table></div></details>`:''}
   </section>`;
+}
+function caseProcessRequestBanner(c){
+  const tableRequests=DB.caseProcessRequests.filter(request=>request.case_id===c.id&&request.status==='Tier-3-Prüfung ausstehend');
+  const legacyRequests=(c.processLinkRequests||[]).filter(request=>request.status==='Tier-3-Prüfung ausstehend').map(request=>({
+    process_title:findProcess(request.processCode)?.title||request.processCode,
+    requested_by_name:request.requestedByName,created_at:request.createdAt
+  }));
+  const pending=[...tableRequests,...legacyRequests];
+  if(!pending.length) return '';
+  return `<section class="case-process-request-banner" role="status" aria-live="polite"><span class="request-banner-mark" aria-hidden="true">!</span><div><strong>Prozessanfrage gesendet · ${pending.length}</strong>${pending.map(request=>`<p><b>${esc(request.process_title||'Prozess')}</b> wurde von ${esc(request.requested_by_name||'Mitarbeitenden')} zur Tier-3-Prüfung angefragt · ${fmtDateTime(request.created_at)}.</p>`).join('')}</div></section>`;
 }
 async function actOnProcessCase(caseId,action){
   const c=DB.cases.find(item=>item.id===caseId);
@@ -1072,11 +1131,134 @@ function findProcess(code){
     const process=category.processes.find(item=>item.code===code);
     if(process) return {...process,group:category.group,categoryName:category.name};
   }
+  const managed=DB.processDefinitions.find(item=>item.process_code===code&&
+    (item.is_published||currentTier()>=3));
+  if(managed){
+    const category=PROCESS_CATALOG.find(item=>item.group===managed.category);
+    return {
+      code:managed.process_code,title:managed.title,purpose:managed.purpose||'',
+      summary:managed.summary||'',group:managed.category,categoryName:category?.name||'Management',
+      minimumTier:Number(managed.minimum_tier||1),managed:true,isPublished:Boolean(managed.is_published)
+    };
+  }
   return null;
+}
+function processCatalogCategories(){
+  const groups=PROCESS_CATALOG.map(category=>({...category,processes:[...category.processes]}));
+  DB.processDefinitions.filter(item=>item.is_published||currentTier()>=3).forEach(item=>{
+    const category=groups.find(group=>group.group===item.category);
+    if(!category) return;
+    category.processes.push({
+      code:item.process_code,title:item.title,purpose:item.purpose||'',summary:item.summary||'',
+      category:category.name,minimumTier:Number(item.minimum_tier||1),managed:true,isPublished:Boolean(item.is_published)
+    });
+  });
+  return groups;
+}
+function processAudienceLabel(process){
+  if(process.managed) return `Tier ${Number(process.minimumTier||1)} · Veröffentlichung`;
+  if(TIER3_PROCESS_CODES.has(process.code)) return 'Tier 3 · direkte Anlage';
+  if(TIER1_PROCESS_CODES.has(process.code)) return 'Tier 1 · Aufnahme / Tier 3 · Prüfung';
+  return 'Tier 2 · Anlage / Tier 3 · Prüfung';
+}
+function pageProcessManagement(){
+  const editing=DB.processDefinitions.find(item=>item.id===ROUTE.id)||null;
+  const rows=DB.processDefinitions.slice().sort((a,b)=>String(a.process_code).localeCompare(String(b.process_code))).map(item=>`<article class="management-list-item"><div><strong>${esc(item.process_code)} · ${esc(item.title)}</strong><p>${esc(item.purpose||item.summary||'')}</p><small>${esc(item.is_published?'VERÖFFENTLICHT':'ENTWURF')} · Sichtbarkeit ab Tier ${Number(item.minimum_tier||1)}</small></div><div class="actions"><button class="btn small" onclick="go('process-management','${esc(item.id)}')">Bearbeiten</button><button class="btn small ${item.is_published?'':'primary'}" onclick="toggleManagedProcess('${esc(item.id)}',${!item.is_published})">${item.is_published?'Zurückziehen':'Veröffentlichen'}</button></div></article>`).join('');
+  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 Manager · Richtlinien &amp; Abläufe</div><h1>Prozessmanagement</h1><p>Erstelle Prozessbeschreibungen, lege die Mindeststufe zur direkten Eröffnung fest und veröffentliche Prozesse für den Aktenkatalog. Nicht veröffentlichte Entwürfe bleiben im Management.</p></div><span class="tier-office-badge">TIER 3 MANAGER</span></div>
+    <div class="management-card-grid"><section class="panel"><div class="eyebrow">Prozessdefinition</div><h2>${editing?'Prozess bearbeiten':'Neuen Prozess erstellen'}</h2><form onsubmit="saveProcessDefinition(event)">
+      <div class="management-fields">
+        <div class="field"><label for="managedProcessCode">Kennung</label><input id="managedProcessCode" required maxlength="12" pattern="[A-Z0-9-]{2,12}" value="${esc(editing?.process_code||'')}" ${editing?'readonly':''} placeholder="z. B. HR-01"></div>
+        <div class="field"><label for="managedProcessTitle">Titel</label><input id="managedProcessTitle" required maxlength="120" value="${esc(editing?.title||'')}"></div>
+        <div class="field"><label for="managedProcessCategory">Bereich</label><select id="managedProcessCategory">${[['discipline','Disziplin & Prüfung'],['race','Rennorganisation'],['admin','Verwaltung & HR'],['finance','Finanzen'],['esport','CFC Esport']].map(([value,label])=>`<option value="${value}" ${editing?.category===value?'selected':''}>${label}</option>`).join('')}</select></div>
+        <div class="field"><label for="managedProcessTier">Direkte Eröffnung ab</label><select id="managedProcessTier">${[1,2,3].map(tier=>`<option value="${tier}" ${Number(editing?.minimum_tier||1)===tier?'selected':''}>Tier ${tier}</option>`).join('')}</select></div>
+      </div>
+      <div class="field"><label for="managedProcessPurpose">Zweck</label><textarea id="managedProcessPurpose" required rows="3" maxlength="2000">${esc(editing?.purpose||'')}</textarea></div>
+      <div class="field"><label for="managedProcessSummary">Ablauf / Zusammenfassung</label><textarea id="managedProcessSummary" rows="4" maxlength="5000">${esc(editing?.summary||'')}</textarea></div>
+      <label class="checkline"><input id="managedProcessPublished" type="checkbox" ${editing?.is_published?'checked':''}> Nach dem Speichern für Mitarbeitende veröffentlichen</label>
+      <div class="form-actions"><button class="btn" type="button" onclick="go('process-management')">Neuer Entwurf</button><button class="btn primary" type="submit">${editing?'Änderungen speichern':'Prozess speichern'}</button></div>
+    </form></section><section class="panel"><div class="eyebrow">Veröffentlichte Inhalte</div><h2>Prozesse &amp; Richtlinien</h2><div class="management-list">${rows||'<div class="empty">Noch keine eigenen Prozesse erstellt. Der bestehende Prozesskatalog bleibt erhalten.</div>'}</div></section></div>`;
+}
+async function saveProcessDefinition(event){
+  event.preventDefault();
+  if(currentTier()<3||!SUPABASE.client){ showAccessNotice('Prozessdefinitionen benötigen Tier-3-Berechtigung und eine aktive Supabase-Verbindung.'); return; }
+  const code=document.getElementById('managedProcessCode').value.trim().toUpperCase();
+  const title=document.getElementById('managedProcessTitle').value.trim();
+  if(!/^[A-Z0-9-]{2,12}$/.test(code)||!title){ showAccessNotice('Bitte eine gültige Prozesskennung und einen Titel eingeben.'); return; }
+  const duplicate=PROCESS_CATALOG.some(category=>category.processes.some(process=>process.code===code))||
+    DB.processDefinitions.some(item=>item.process_code===code&&item.id!==ROUTE.id);
+  if(duplicate){ showAccessNotice(`Die Prozesskennung ${code} ist bereits vergeben.`); return; }
+  const payload={
+    process_code:code,title,purpose:document.getElementById('managedProcessPurpose').value.trim(),
+    summary:document.getElementById('managedProcessSummary').value.trim(),
+    category:document.getElementById('managedProcessCategory').value,
+    minimum_tier:Number(document.getElementById('managedProcessTier').value),
+    is_published:document.getElementById('managedProcessPublished').checked,updated_at:new Date().toISOString()
+  };
+  const editing=DB.processDefinitions.find(item=>item.id===ROUTE.id);
+  const result=editing
+    ?await SUPABASE.client.from('zfc_process_definitions').update(payload).eq('id',editing.id).select('*').single()
+    :await SUPABASE.client.from('zfc_process_definitions').insert({...payload,created_by:AUTH.profile.id,created_by_name:AUTH.profile.display_name||AUTH.profile.email||''}).select('*').single();
+  if(result.error){ console.error('Process definition save failed',result.error); showAccessNotice(`Prozess konnte nicht gespeichert werden: ${result.error.message}`); return; }
+  const index=DB.processDefinitions.findIndex(item=>item.id===result.data.id);
+  if(index<0) DB.processDefinitions.push(result.data); else DB.processDefinitions[index]=result.data;
+  showAccessNotice('Prozessdefinition gespeichert.');
+  go('process-management');
+}
+async function toggleManagedProcess(id,published){
+  if(currentTier()<3||!SUPABASE.client) return;
+  const result=await SUPABASE.client.from('zfc_process_definitions').update({is_published:published,updated_at:new Date().toISOString()}).eq('id',id).select('*').single();
+  if(result.error){ console.error('Process publication update failed',result.error); showAccessNotice(`Veröffentlichungsstatus konnte nicht geändert werden: ${result.error.message}`); return; }
+  const index=DB.processDefinitions.findIndex(item=>item.id===id);
+  if(index>=0) DB.processDefinitions[index]=result.data;
+  render();
+}
+function pageDocumentTemplates(){
+  const editing=DB.documentTemplates.find(item=>item.id===ROUTE.id)||null;
+  const rows=DB.documentTemplates.slice().sort((a,b)=>String(a.title).localeCompare(String(b.title),'de')).map(item=>`<article class="management-list-item"><div><strong>${esc(item.title)}</strong><p>${esc(item.description||'')}</p><small>${esc(item.is_published?'VERÖFFENTLICHT':'ENTWURF')} · Tier ${(item.available_tiers||[]).map(Number).join(', ')} · ${(item.fields||[]).length} Felder</small></div><div class="actions"><button class="btn small" onclick="go('document-templates','${esc(item.id)}')">Bearbeiten</button><button class="btn small ${item.is_published?'':'primary'}" onclick="toggleDocumentTemplate('${esc(item.id)}',${!item.is_published})">${item.is_published?'Zurückziehen':'Veröffentlichen'}</button></div></article>`).join('');
+  const selectedTiers=(editing?.available_tiers||[1,2,3]).map(Number);
+  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 Manager · Dokumente</div><h1>Dokumenterstellung</h1><p>Erstelle ausfüllbare Aktenformulare. Veröffentlichte Vorlagen können in den Akten der freigegebenen Tier-Stufen gewählt und als PDF im bestehenden Aktenbestand abgelegt werden.</p></div><span class="tier-office-badge">TIER 3 MANAGER</span></div>
+    <div class="management-card-grid"><section class="panel"><div class="eyebrow">Formularvorlage</div><h2>${editing?'Vorlage bearbeiten':'Neue Vorlage erstellen'}</h2><form onsubmit="saveDocumentTemplate(event)">
+      <div class="field"><label for="templateTitle">Titel</label><input id="templateTitle" required maxlength="120" value="${esc(editing?.title||'')}"></div>
+      <div class="field"><label for="templateDescription">Beschreibung</label><textarea id="templateDescription" rows="2" maxlength="1000">${esc(editing?.description||'')}</textarea></div>
+      <div class="field"><label for="templateFields">Formularfelder (ein Feld je Zeile)</label><textarea id="templateFields" required rows="7" placeholder="Name der antragstellenden Person&#10;Sachverhalt&#10;Gewünschte Maßnahme">${esc((editing?.fields||[]).join('\n'))}</textarea></div>
+      <fieldset class="process-kind-picker"><legend>Verfügbare Tier-Stufen</legend><div class="process-kind-options">${[1,2,3].map(tier=>`<label class="process-kind-option"><input type="checkbox" name="templateTier" value="${tier}" ${selectedTiers.includes(tier)?'checked':''}><span><strong>Tier ${tier}</strong><small>Vorlage in Akten dieser Stufe auswählbar</small></span></label>`).join('')}</div></fieldset>
+      <label class="checkline"><input id="templatePublished" type="checkbox" ${editing?.is_published?'checked':''}> Nach dem Speichern veröffentlichen</label>
+      <div class="form-actions"><button class="btn" type="button" onclick="go('document-templates')">Neue Vorlage</button><button class="btn primary" type="submit">${editing?'Änderungen speichern':'Vorlage speichern'}</button></div>
+    </form></section><section class="panel"><div class="eyebrow">Vorlagenbibliothek</div><h2>Formulare &amp; Dokumente</h2><div class="management-list">${rows||'<div class="empty">Noch keine eigenen Formularvorlagen erstellt.</div>'}</div></section></div>`;
+}
+async function saveDocumentTemplate(event){
+  event.preventDefault();
+  if(currentTier()<3||!SUPABASE.client){ showAccessNotice('Formularvorlagen benötigen Tier-3-Berechtigung und eine aktive Supabase-Verbindung.'); return; }
+  const title=document.getElementById('templateTitle').value.trim();
+  const fields=document.getElementById('templateFields').value.split('\n').map(field=>field.trim()).filter(Boolean);
+  const tiers=[...document.querySelectorAll('input[name="templateTier"]:checked')].map(input=>Number(input.value));
+  if(!title||fields.length===0||fields.length>20||tiers.length===0){
+    showAccessNotice('Bitte Titel, mindestens ein und höchstens 20 Formularfelder sowie mindestens eine Tier-Stufe angeben.'); return;
+  }
+  const payload={title,description:document.getElementById('templateDescription').value.trim(),fields,available_tiers:tiers,is_published:document.getElementById('templatePublished').checked,updated_at:new Date().toISOString()};
+  const editing=DB.documentTemplates.find(item=>item.id===ROUTE.id);
+  const result=editing
+    ?await SUPABASE.client.from('zfc_document_templates').update(payload).eq('id',editing.id).select('*').single()
+    :await SUPABASE.client.from('zfc_document_templates').insert({...payload,created_by:AUTH.profile.id,created_by_name:AUTH.profile.display_name||AUTH.profile.email||''}).select('*').single();
+  if(result.error){ console.error('Document template save failed',result.error); showAccessNotice(`Formularvorlage konnte nicht gespeichert werden: ${result.error.message}`); return; }
+  const index=DB.documentTemplates.findIndex(item=>item.id===result.data.id);
+  if(index<0) DB.documentTemplates.push(result.data); else DB.documentTemplates[index]=result.data;
+  syncDocumentTemplateTypes();
+  showAccessNotice('Formularvorlage gespeichert.');
+  go('document-templates');
+}
+async function toggleDocumentTemplate(id,published){
+  if(currentTier()<3||!SUPABASE.client) return;
+  const result=await SUPABASE.client.from('zfc_document_templates').update({is_published:published,updated_at:new Date().toISOString()}).eq('id',id).select('*').single();
+  if(result.error){ console.error('Document template publication update failed',result.error); showAccessNotice(`Veröffentlichungsstatus konnte nicht geändert werden: ${result.error.message}`); return; }
+  const index=DB.documentTemplates.findIndex(item=>item.id===id);
+  if(index>=0) DB.documentTemplates[index]=result.data;
+  syncDocumentTemplateTypes();
+  render();
 }
 function pageProcessCatalog(){
   return `<div class="pagehead"><div><div class="eyebrow">Vorgänge · Prozessübersicht</div><h1>Prozesskatalog</h1><p>Wähle einen Prozess, um Zuständigkeit und Ablauf einzusehen. Tier 2 legt Vorgänge an und reicht sie zur unabhängigen Tier-3-Prüfung ein. Tier 3 kann Vorgänge direkt eröffnen.</p></div><div class="actions"><button class="btn" onclick="go('processes')">Wissensportal</button><button class="btn" onclick="go('dashboard')">← Arbeitsplatz</button></div></div>
-    ${PROCESS_CATALOG.map(category=>`<section class="process-catalog-section"><div class="process-catalog-heading"><div><span class="eyebrow">${esc(category.processes.length)} Prozesse</span><h2>${esc(category.name)}</h2></div></div><div class="process-catalog-grid">${category.processes.map(process=>`<article class="process-catalog-card"><div class="process-catalog-code">${esc(process.code)}</div><span class="process-tier-label">${currentTier()>=3?'Tier 3: direkt anlegen':TIER3_PROCESS_CODES.has(process.code)?'Tier 3: eigene Zuständigkeit':currentTier()===1&&TIER1_PROCESS_CODES.has(process.code)?'Tier 1: Aufnahme · Prüfung durch Tier 3':'Tier 2: Anlage · Prüfung durch Tier 3'}</span><h3>${esc(process.title)}</h3><p>${esc(process.purpose)}</p><div class="process-catalog-actions"><button class="btn small" onclick="go('process-detail','${esc(process.code)}')">Prozess ansehen</button><button class="btn small primary" onclick="go('process-form','${esc(process.code)}')" ${canStartProcess(process.code)?'':'disabled'}>Vorgang anlegen</button></div></article>`).join('')}</div></section>`).join('')}`;
+    ${processCatalogCategories().map(category=>`<section class="process-catalog-section"><div class="process-catalog-heading"><div><span class="eyebrow">${esc(category.processes.length)} Prozesse</span><h2>${esc(category.name)}</h2></div></div><div class="process-catalog-grid">${category.processes.map(process=>`<article class="process-catalog-card"><div class="process-catalog-code">${esc(process.code)}</div><span class="process-tier-label">${process.managed?`Veröffentlicht · ab Tier ${Number(process.minimumTier||1)}`:currentTier()>=3?'Tier 3: direkt anlegen':TIER3_PROCESS_CODES.has(process.code)?'Tier 3: eigene Zuständigkeit':currentTier()===1&&TIER1_PROCESS_CODES.has(process.code)?'Tier 1: Aufnahme · Prüfung durch Tier 3':'Tier 2: Anlage · Prüfung durch Tier 3'}</span><h3>${esc(process.title)}</h3><p>${esc(process.purpose)}</p><div class="process-catalog-actions"><button class="btn small" onclick="go('process-detail','${esc(process.code)}')">Prozess ansehen</button><button class="btn small primary" onclick="go('process-form','${esc(process.code)}')" ${canStartProcess(process.code)?'':'disabled'}>Vorgang anlegen</button></div></article>`).join('')}</div></section>`).join('')}`;
 }
 function pageProcessDetail(code){
   const process=findProcess(code);
@@ -1299,8 +1481,10 @@ const PAGE_TIERS={
   'process-catalog':1,
   'process-detail':1,
   'process-form':1,
-  'case-processes':2,
+  'case-processes':1,
   'process-reviews':3,
+  'process-management':3,
+  'document-templates':3,
   warningform:2,
   rulebook:2,
   manage:3,
@@ -1318,6 +1502,25 @@ function canAccessPage(page){
   const requiredTier=PAGE_TIERS[page]??1;
   return tier>=requiredTier;
 }
+function toggleNavigation(){
+  if(typeof document.getElementById!=='function') return;
+  const shell=document.getElementById('shell'), toggle=document.getElementById('navToggle'), scrim=document.getElementById('navScrim');
+  if(!shell||!toggle||!scrim) return;
+  const open=!shell.classList.contains('navigation-open');
+  shell.classList.toggle('navigation-open',open);
+  toggle.setAttribute('aria-expanded',String(open));
+  toggle.setAttribute('aria-label',open?'Menü schließen':'Menü öffnen');
+  scrim.hidden=!open;
+}
+function closeNavigation(){
+  if(typeof document.getElementById!=='function') return;
+  const shell=document.getElementById('shell'), toggle=document.getElementById('navToggle'), scrim=document.getElementById('navScrim');
+  if(!shell||!toggle||!scrim) return;
+  shell.classList.remove('navigation-open');
+  toggle.setAttribute('aria-expanded','false');
+  toggle.setAttribute('aria-label','Menü öffnen');
+  scrim.hidden=true;
+}
 function go(page, id){
   const normalized=normalizeRoute(page,id);
   page=normalized.page;
@@ -1328,10 +1531,6 @@ function go(page, id){
     :page==='document-editor'
       ?DB.cases.find(item=>item.id===DB.caseDocuments.find(doc=>doc.id===id)?.caseId)
       :null;
-  if(documentCase?.caseType==='steward'&&currentTier()<3&&['document-create','document-editor'].includes(page)){
-    showAccessNotice('Für einen Steward-Fall ist der Dokumentenbereich nur für Tier 3 verfügbar.');
-    return;
-  }
   if(!canAccessPage(page)){
     showAccessNotice(page.startsWith('tier-office-')?`Dieser Arbeitsplatz ist ausschließlich für Tier ${PAGE_TIERS[page]} freigegeben.`:`Dieser Bereich ist erst ab Tier ${PAGE_TIERS[page]||1} freigegeben. Bitte nutze den für deine Stufe vorgesehenen Übergabeweg.`);
     return;
@@ -1343,6 +1542,7 @@ function go(page, id){
   CASE_OPENING_MODE=page==='caseform'?(id?'existing':'new'):'none';
   ROUTE={page,id:id||null};
   location.hash='#'+page+(id?'/'+id:'');
+  closeNavigation();
   render();
   if(page==='caseform'&&id&&currentTier()>=2) loadCaseFinancialAssessment(id);
   window.scrollTo(0,0);
@@ -1509,6 +1709,8 @@ const NAV = [
   {id:'transfers', label:'Transfers', ic:'09'},
   {id:'finance', label:'Finanzen', ic:'10'},
   {id:'processes', label:'Prozesse', ic:'11'},
+  {id:'process-management', label:'Prozessmanagement', ic:'PM'},
+  {id:'document-templates', label:'Dokumenterstellung', ic:'DT'},
   {id:'rulebook', label:'Regelwerk', ic:'12'},
   {id:'manage', label:'Verwaltung', ic:'13'},
   {id:'hr', label:'HR', ic:'16'},
@@ -1536,6 +1738,10 @@ function render(){
   if(!AUTH.profile){ showLogin(); return; }
   if(!canAccessPage(ROUTE.page)){ ROUTE={page:'dashboard',id:null}; location.hash='#dashboard'; }
   document.body.dataset.page = ROUTE.page;
+  const pageTitle=document.getElementById('appPageTitle'), topbarTier=document.getElementById('topbarTier');
+  const navPage=NAV.find(item=>item.id===ROUTE.page);
+  if(pageTitle) pageTitle.textContent=navPage?.label||({caseform:ROUTE.id?'Akte bearbeiten':'Neue Akte','process-catalog':'Prozesskatalog','process-detail':'Prozessdetails','process-form':'Vorgang anlegen','case-processes':'Vorgänge der Akte','process-reviews':'Vorgangsprüfungen','document-create':'Dokument anlegen','document-editor':'Dokument bearbeiten','tier-office-t2':'Tier 2 Arbeitsplatz','tier-office-t3':'Tier 3 Arbeitsplatz'}[ROUTE.page]||'Arbeitsbereich');
+  if(topbarTier) topbarTier.textContent=AUTH.profile?.access_role==='tier3_manager'?'TIER 3 MANAGER':`TIER ${currentTier()}`;
   if(ROUTE.page!=='caseform'){
     CASE_OPENING_SEEN = null;
     const overlay=document.getElementById('caseOpeningOverlay');
@@ -1573,6 +1779,8 @@ function render(){
   else if(ROUTE.page==='process-form') main.innerHTML = pageProcessForm(ROUTE.id);
   else if(ROUTE.page==='case-processes') main.innerHTML = pageCaseProcessManagement(ROUTE.id);
   else if(ROUTE.page==='process-reviews') main.innerHTML = pageProcessReviews();
+  else if(ROUTE.page==='process-management') main.innerHTML = pageProcessManagement();
+  else if(ROUTE.page==='document-templates') main.innerHTML = pageDocumentTemplates();
   else if(ROUTE.page==='processes') main.innerHTML = pageProcesses();
   else if(ROUTE.page==='manage') main.innerHTML = pageManage();
   else if(ROUTE.page==='hr') main.innerHTML = pageHR(ROUTE.id);
@@ -2178,8 +2386,9 @@ function pageCaseForm(existing){
     </div>
     <div class="dossier-body">
 
+      ${caseProcessRequestBanner(c)}
       ${c.processCode?processWorkflowPanel(c):''}
-      ${!isNew&&(c.caseType!=='steward'||!c.processCode)?caseDocumentsPanel(c):''}
+      ${!isNew?caseDocumentsPanel(c):''}
       <div class="sectiontitle">Grunddaten</div>
       <div class="grid cols-3">
         <div class="field"><label>Saison</label><select id="f_season">${selectOptions(['2025','2026','2027'], c.season)}</select></div>
@@ -2254,7 +2463,7 @@ function pageCaseForm(existing){
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:26px;border-top:1px solid var(--line);padding-top:20px;">
         <button class="btn primary" onclick="saveCase('${c.id||''}', false)">${isNew?'Akte anlegen':'Akte speichern'}</button>
         <button class="btn" onclick="saveCase('${c.id||''}', true)">Speichern &amp; schließen</button>
-        ${!isNew? `<button class="btn gold" onclick="downloadCaseBundle('${c.id}')">Gesamte Akte als PDF erstellen</button>${!c.processCode&&currentTier()>=2?`<button class="btn gold" onclick="go('warningform','${c.id}')">Verwarnung setzen</button>`:''}${!c.processCode?`<button class="btn gold" onclick="openTier3EscalationDialog('${c.id}')">Fall weiterleiten</button>`:''}<button class="btn" onclick="sendCaseDiscordNotification('${c.id}')">An Discord senden</button>` : ''}
+        ${!isNew? `<button class="btn gold" ${caseBundleAllowed(c)?'':'disabled title="Erst nach Freigabe verfügbar"'} onclick="downloadCaseBundle('${c.id}')">${caseBundleAllowed(c)?'Gesamte Akte als PDF erstellen':'Gesamtakte nach Freigabe verfügbar'}</button>${!c.processCode&&currentTier()>=2?`<button class="btn gold" onclick="go('warningform','${c.id}')">Verwarnung setzen</button>`:''}${!c.processCode?`<button class="btn gold" onclick="openTier3EscalationDialog('${c.id}')">Fall weiterleiten</button>`:''}<button class="btn" onclick="sendCaseDiscordNotification('${c.id}')">An Discord senden</button>` : ''}
         ${!isNew&&currentTier()>=3? `<button class="btn danger" onclick="deleteCase('${c.id}')">Akte / Vorgang endgültig löschen</button>` : ''}
       </div>
       ${!isNew ? `<div class="sectiontitle">Verwarnungen in dieser Akte</div>${c.warningDocuments?.length ? `<table><thead><tr><th>Datum</th><th>Kategorie</th><th>Fahrer</th><th></th></tr></thead><tbody>${c.warningDocuments.map((warning,index)=>`<tr><td>${fmtDate(warning.createdAt)}</td><td>${esc(warning.category)}</td><td>${esc(warning.driverName||'—')}</td><td><button class="btn small gold" onclick="printWarning('${c.id}',${index})">PDF öffnen</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Noch keine schriftliche Verwarnung in dieser Akte abgelegt.</div>'}` : ''}
@@ -2332,19 +2541,51 @@ function caseDocumentsPanel(c){
   const requirements=requirementsMetForCase(c);
   const rows=documentRowsForCase(c.id).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   return `<section class="panel case-documents">
-    <div class="case-documents-heading"><div><div class="eyebrow">Aktenbestand · PDF-Dokumente</div><h2>Dokumente <b>&amp; Aufgaben</b></h2></div><button class="btn primary" onclick="go('document-create','${esc(c.id)}')">+ Neuer Vorgang anlegen</button></div>
+    <div class="case-documents-heading"><div><div class="eyebrow">Aktenbestand · PDF-Dokumente</div><h2>Dokumente <b>&amp; Aufgaben</b></h2></div><button class="btn primary" onclick="go('document-create','${esc(c.id)}')">+ Dokument anlegen</button></div>
     <p class="case-document-dialog-title">Dokumentvorgang für Akte <strong>${esc(c.stw)}</strong> anlegen.</p>
     ${CASE_DOCUMENTS.loading.has(c.id)?'<div class="empty">Dokumentbestand wird geladen …</div>':''}
     ${CASE_DOCUMENTS.errorByCase.has(c.id)?`<div class="case-document-error" role="alert">${esc(CASE_DOCUMENTS.errorByCase.get(c.id))}<button class="btn small" onclick="loadCaseDocuments('${esc(c.id)}',true)">Erneut versuchen</button></div>`:''}
     <div class="case-document-counts"><div><strong>Abgeschlossene Dokumente: ${state.count} von mindestens 5</strong></div><div><strong>Pflichtunterlagen: ${requirements.filter(item=>item.document).length} von ${requirements.length} erfüllt</strong></div></div>
-    ${currentTier()>=2?`<div class="case-document-process-link case-process-launch"><div><strong>Vorgänge außerhalb der Akte verwalten</strong><span>Tier 2 reicht neue Vorgänge zur Tier-3-Prüfung ein. Tier 3 kann direkt anlegen und freigeben.</span></div><button class="btn primary" onclick="go('case-processes','${esc(c.id)}')">Vorgangsverwaltung öffnen</button></div>`:'<p class="note">Die Verwaltung zusätzlicher Vorgänge ist für Tier 2 und Tier 3 freigeschaltet.</p>'}
+    <div class="case-document-process-link case-process-launch"><div><strong>Vorgänge außerhalb der Akte verwalten</strong><span>${currentTier()===3?'Tier 3 kann veröffentlichte Prozesse direkt zuordnen.':'Tier '+currentTier()+' kann veröffentlichte Prozesse einschließlich Tier-3-Prozesse zur Prüfung anfragen.'}</span></div><button class="btn primary" onclick="openCaseProcessDialog('${esc(c.id)}')">Prozess anlegen / anfragen</button><button class="btn small" onclick="go('case-processes','${esc(c.id)}')">Anfragen &amp; Verlauf</button></div>
+    <div id="caseProcessDialog" class="case-process-dialog" hidden></div>
     <div class="case-document-process-link"><label for="documentClosureRoute">Abschlussweg</label><select id="documentClosureRoute" onchange="document.getElementById('earlyClosureReason').hidden=this.value!=='early'"><option value="regular" ${c.documentClosureRoute==='early'?'':'selected'}>Regulärer Prozessverlauf</option><option value="early" ${c.documentClosureRoute==='early'?'selected':''}>Frühe Einstellung, Ablehnung oder Zusammenführung</option></select><input id="earlyClosureReason" ${c.documentClosureRoute==='early'?'':'hidden'} value="${esc(c.documentClosureReason||'')}" placeholder="Begründung des frühen Abschlusswegs"><button class="btn small" onclick="saveDocumentClosureRoute('${esc(c.id)}')">Abschlussweg speichern</button></div>
     ${requirements.length?`<details class="case-document-requirements" open><summary>Pflichtunterlagen je aktivem Prozess</summary><div class="table-scroll"><table><thead><tr><th>Prozess</th><th>Pflichtunterlage</th><th>Status</th><th></th></tr></thead><tbody>${requirements.map(item=>`<tr><td>${esc(item.processCode)}</td><td>${esc(item.title)}</td><td>${item.document?`<span class="tag decided">${esc(item.document.status)}</span>`:'<span class="tag open">Offene Aufgabe</span>'}</td><td>${item.document?`<button class="btn small" onclick="go('document-editor','${esc(item.document.id)}')">Öffnen</button>`:`<button class="btn small gold" onclick="createRequirementDocument('${esc(c.id)}','${esc(item.processCode)}',${item.index})">Anlegen</button>`}</td></tr>`).join('')}</tbody></table></div></details>`:'<div class="note">Für diese Akte ist kein Prozess mit einer Pflichtunterlagen-Checkliste hinterlegt. Verknüpfe bei Bedarf einen Prozess.</div>'}
     ${caseDocumentSuggestions(c)}
-    <div class="case-document-table-heading"><h3>Dokumentenübersicht</h3><div class="actions"><button class="btn small" onclick="downloadCaseBundle('${esc(c.id)}')">Gesamte Akte als PDF</button><button class="btn small" onclick="downloadCaseZip('${esc(c.id)}')">Aktenpaket ZIP</button></div></div>
+    <div class="case-document-table-heading"><h3>Dokumentenübersicht</h3><div class="actions"><button class="btn small" ${caseBundleAllowed(c)?'':'disabled title="Erst nach Freigabe verfügbar"'} onclick="downloadCaseBundle('${esc(c.id)}')">${caseBundleAllowed(c)?'Gesamte Akte als PDF':'Gesamtakte nach Freigabe'}</button><button class="btn small" onclick="downloadCaseZip('${esc(c.id)}')">Aktenpaket ZIP</button></div></div>
     ${rows.length?`<div class="table-scroll"><table><thead><tr><th>Dokumentnummer</th><th>Dokumentart / Titel</th><th>Status</th><th>Version</th><th>Ersteller</th><th>Datum</th><th>Freigabe</th><th>PDF</th><th>Aktionen</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(row.documentNumber||row.documentId.slice(0,8))}</td><td>${esc(documentTypeTitle(row.documentType))}<br><small>${esc(row.title||'—')}</small></td><td><span class="tag ${row.status==='Freigegeben'||row.status==='Finalisiert'?'decided':row.status==='Zur Ergänzung zurückgegeben'?'open':'invest'}">${esc(row.status)}</span></td><td>v${Number(row.version)}</td><td>${esc(row.createdByName||'—')}</td><td>${fmtDateTime(row.updatedAt)}</td><td>${esc(row.approvedByName||row.reviewedByName||'—')}</td><td>${row.pdfPath?'<span class="tag decided">Verfügbar</span>':'<span class="tag open">Fehlt</span>'}</td><td class="doc-row-actions"><button class="btn small" onclick="go('document-editor','${esc(row.id)}')">Öffnen</button><button class="btn small gold" onclick="previewCaseDocument('${esc(row.id)}')">Vorschau</button><button class="btn small" onclick="downloadCaseDocument('${esc(row.id)}')">PDF laden</button>${currentTier()>=3?`<button class="btn small danger" onclick="deleteCaseDocument('${esc(c.id)}','${esc(row.documentId)}')">Alle Versionen löschen</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Noch keine Dokumentvorgänge in dieser Akte.</div>'}
     <div class="case-document-close-state ${canClose?'is-ready':'is-blocked'}"><strong>${state.ready?'Abschluss möglich':currentTier()>=3?'Tier-3-Freigabe möglich':'Abschluss gesperrt'}</strong><span>${state.ready?'Mindestens fünf abgeschlossene PDFs und alle Pflichtunterlagen liegen vor.':currentTier()>=3?'Tier 3 kann den Vorgang ohne weitere Dokumentensperre freigeben.':`${Math.max(0,5-state.count)} weitere abgeschlossene PDF-Dokumente und ${state.missing.length} Pflichtunterlage(n) fehlen.`}</span></div>
   </section>`;
+}
+function openCaseProcessDialog(caseId){
+  const c=DB.cases.find(item=>item.id===caseId), modal=document.getElementById('caseProcessDialog');
+  if(!c||!modal) return;
+  const active=documentCaseProcessCodes(c);
+  const pending=DB.caseProcessRequests.filter(item=>item.case_id===caseId&&item.status==='Tier-3-Prüfung ausstehend').map(item=>item.process_code);
+  const legacyPending=(c.processLinkRequests||[]).filter(item=>item.status==='Tier-3-Prüfung ausstehend').map(item=>item.processCode);
+  const available=processCatalogCategories().flatMap(category=>category.processes)
+    .filter(process=>process.isPublished!==false&&!active.includes(process.code)&&!pending.includes(process.code)&&!legacyPending.includes(process.code));
+  modal.innerHTML=`<div class="case-process-dialog-panel" role="dialog" aria-modal="true" aria-labelledby="caseProcessDialogTitle">
+    <header><div><span class="eyebrow">Akte ${esc(c.stw)}</span><h2 id="caseProcessDialogTitle">Prozess auswählen</h2></div><button class="case-process-dialog-close" type="button" aria-label="Fenster schließen" onclick="closeCaseProcessDialog()">×</button></header>
+    <p>${currentTier()===3?'Der ausgewählte Prozess wird direkt mit der Akte verknüpft.':'Der ausgewählte Prozess wird Tier 3 zur Prüfung vorgelegt. Die Anfrage erscheint anschließend oben in der Akte.'}</p>
+    <form class="case-process-create" onsubmit="requestCaseProcess(event,'${esc(c.id)}')">
+      <div class="field"><label for="caseProcessCode">Veröffentlichter Prozess</label><select id="caseProcessCode" required><option value="">Prozess auswählen …</option>${available.map(process=>`<option value="${esc(process.code)}">${esc(process.code)} · ${esc(process.title)} · ${esc(processAudienceLabel(process))}</option>`).join('')}</select></div>
+      <div class="field"><label for="caseProcessReason">Auftrag / Begründung</label><textarea id="caseProcessReason" required maxlength="2000" rows="3" placeholder="Warum ist dieser Prozess für die Akte erforderlich?"></textarea></div>
+      <div class="form-actions"><button class="btn" type="button" onclick="closeCaseProcessDialog()">Abbrechen</button><button class="btn primary" type="submit">${currentTier()===3?'Prozess zuordnen':'Prozessanfrage senden'}</button></div>
+    </form>
+  </div>`;
+  modal.hidden=false;
+  modal.onclick=event=>{ if(event.target===modal) closeCaseProcessDialog(); };
+  modal.querySelector('select')?.focus();
+}
+function closeCaseProcessDialog(){
+  const modal=document.getElementById('caseProcessDialog');
+  if(modal){ modal.hidden=true; modal.innerHTML=''; }
+}
+function caseBundleAllowed(c){
+  if(!c) return false;
+  if(c.archiveWorkflow?.status==='archived') return true;
+  if(c.processCode) return c.processWorkflow?.approvalStatus==='Freigegeben';
+  return ['Entschieden','Archiviert'].includes(c.status);
 }
 function documentTypeTitle(key){
   return ALL_DOCUMENT_TYPES.find(item=>item.key===key)?.title||key||'Dokument';
@@ -2357,6 +2598,8 @@ function documentOptionList(c,search=''){
   const requirements=requirementsMetForCase(c).filter(item=>!item.document);
   const requiredKeys=new Set(requirements.map(item=>`${item.processCode}:${item.index}`));
   const allowed=ALL_DOCUMENT_TYPES.filter(type=>
+    (!type.managedTemplate||type.isPublished)&&
+    (!type.availableTiers||(type.availableTiers||[]).map(Number).includes(currentTier()))&&
     (currentTier()>=3||!type.processCode||processes.includes(type.processCode))&&
     (!search||`${type.title} ${type.description} ${type.group} ${type.processCode||''}`.toLowerCase().includes(search.toLowerCase()))
   );
@@ -2373,7 +2616,6 @@ function documentOptionList(c,search=''){
 function pageDocumentCreate(caseId){
   const c=DB.cases.find(item=>item.id===caseId);
   if(!c) return '<div class="empty"><b>Akte nicht gefunden</b></div>';
-  if(c.caseType==='steward'&&currentTier()<3) return '<div class="panel"><h2>Dokumentenbereich geschlossen</h2><p>Für einen Steward-Fall können nur Konten mit Tier 3 Prozessdokumente anlegen.</p><button class="btn" onclick="go(\'caseform\',\''+esc(c.id)+'\')">← Zur Akte</button></div>';
   if(!CASE_DOCUMENTS.loaded.has(caseId)&&!CASE_DOCUMENTS.loading.has(caseId)) loadCaseDocuments(caseId);
   return `<div class="pagehead"><div><div class="eyebrow">${esc(c.stw)} · Dokumentvorgang</div><h1>Dokumentvorgang <b>anlegen</b></h1></div><div class="actions"><button class="btn" onclick="go('caseform','${esc(c.id)}')">← Zur Akte</button></div></div>
   <section class="panel document-create-panel"><h2>Dokumentvorgang für Akte <b>${esc(c.stw)}</b> anlegen</h2><div class="field"><label for="documentTypeSearch">Vorgangs- / Dokumentart suchen</label><input id="documentTypeSearch" type="search" placeholder="Dokumentart, Prozess oder Zweck suchen …" oninput="filterDocumentOptions('${esc(c.id)}')"></div><div class="field"><label for="documentTypeSelect">Vorgangs- / Dokumentart</label><select id="documentTypeSelect" size="9">${documentOptionList(c)}</select></div><div id="documentTypeInfo" class="document-type-info">Wähle eine Dokumentart, um Zweck, Pflichtfelder und Freigabestufe einzusehen.</div><div id="documentRequirementAssignments" class="document-requirement-assignments"></div><div class="actions"><button class="btn primary" onclick="startCaseDocument('${esc(c.id)}')">Dokumentvorgang beginnen</button><button class="btn" onclick="go('caseform','${esc(c.id)}')">Abbrechen</button></div></section>`;
@@ -2417,6 +2659,7 @@ async function loadCaseDocuments(caseId,force=false){
         actorTier:Number(row.actor_tier),details:row.details,createdAt:row.created_at
       })));
     }
+    syncDocumentTemplateTypes();
     CASE_DOCUMENTS.loaded.add(caseId);
   }catch(error){
     CASE_DOCUMENTS.errorByCase.set(caseId,`Dokumentbestand konnte nicht sicher geladen werden: ${error.message||error}`);
@@ -2463,11 +2706,13 @@ function documentSnapshot(c){
     processVersion:c.processVersion||'Unbekannt',regulation:c.regulationBreach||'',description:c.description||''
   };
 }
-function documentCanCreate(c,processCode=''){
+function documentCanCreate(c,processCode='',type=null){
   const actor=AUTH.profile?.id||AUTH.session?.user?.id||'';
   const workflow=c.processWorkflow||{};
   if(currentTier()===0) return false;
+  if(type?.availableTiers&&!type.availableTiers.map(Number).includes(currentTier())) return false;
   if(currentTier()>=3) return true;
+  if(String(type?.key||'').startsWith('template-')) return true;
   if(processCode&&processCode!==c.processCode){
     return currentTier()===1?canStartProcess(processCode):currentTier()>=workflowApprovalTier(processCode);
   }
@@ -2479,7 +2724,7 @@ async function startCaseDocument(caseId){
   const c=DB.cases.find(item=>item.id===caseId), type=documentTypeByKey(document.getElementById('documentTypeSelect')?.value);
   if(!c||!type){ showAccessNotice('Bitte Akte und eine gültige Dokumentart auswählen.'); return; }
   if(!SUPABASE.client){ showAccessNotice('Dokumente können ohne sichere Supabase-Verbindung nicht gespeichert werden.'); return; }
-  if(!documentCanCreate(c,type.processCode||c.processCode||'')){ showAccessNotice('Deine Tier-Stufe ist für die aktuelle Bearbeitung dieser Akte nicht zuständig.'); return; }
+  if(!documentCanCreate(c,type.processCode||c.processCode||'',type)){ showAccessNotice('Deine Tier-Stufe ist für die aktuelle Bearbeitung dieser Akte oder dieses Formulars nicht freigegeben.'); return; }
   const selected=[...document.querySelectorAll('input[name="documentRequirement"]:checked')].map(input=>input.value);
   const requiredFor=selected.map(key=>{
     const [processCode,index]=key.split(':');
@@ -2539,7 +2784,7 @@ async function createRequirementDocument(caseId,processCode,index){
 async function startCaseDocumentWithType(caseId,type){
   const c=DB.cases.find(item=>item.id===caseId);
   if(!c||!SUPABASE.client) return;
-  if(!documentCanCreate(c,type.processCode||c.processCode||'')){ showAccessNotice('Deine Tier-Stufe ist für die aktuelle Bearbeitung dieser Akte nicht zuständig.'); return; }
+  if(!documentCanCreate(c,type.processCode||c.processCode||'',type)){ showAccessNotice('Deine Tier-Stufe ist für die aktuelle Bearbeitung dieser Akte oder dieses Formulars nicht freigegeben.'); return; }
   const requirement=requirementsMetForCase(c).find(item=>item.title===type.title&&(item.processCode==='EARLY'||item.processCode===type.processCode&&item.index===type.requirementIndex));
   const fulfilled=requirement?.document;
   if(fulfilled){ showAccessNotice('Diese Pflichtunterlage ist bereits erfüllt. Verwende „Neue Version erstellen“, wenn eine Korrektur erforderlich ist.'); return; }
@@ -2591,7 +2836,6 @@ function pageDocumentEditor(rowId){
   }
   const c=DB.cases.find(item=>item.id===doc.caseId), type=documentTypeByKey(doc.documentType);
   if(!c||!type) return '<div class="empty"><b>Akte oder Dokumentart nicht verfügbar.</b></div>';
-  if(c.caseType==='steward'&&currentTier()<3) return '<div class="panel"><h2>Dokumentenbereich geschlossen</h2><p>Für einen Steward-Fall ist der Dokumentenbereich nur für Konten mit Tier 3 verfügbar.</p><button class="btn" onclick="go(\'caseform\',\''+esc(c.id)+'\')">← Zur Akte</button></div>';
   const canEdit=['Entwurf','Zur Ergänzung zurückgegeben'].includes(doc.status)&&(currentTier()>=3||doc.createdBy===(AUTH.profile?.id||AUTH.session?.user?.id))&&documentCanCreate(c,doc.processCode||c.processCode||'');
   const canReview=doc.status==='Zur Prüfung'&&documentCanApprove(doc,c);
   const snapshot=doc.recordSnapshot||{};
@@ -3054,6 +3298,7 @@ function generateCaseBundleReport(c,docs){
 async function downloadCaseBundle(caseId){
   const c=DB.cases.find(item=>item.id===caseId);
   if(!c) return;
+  if(!caseBundleAllowed(c)){ showAccessNotice('Die Gesamtakte kann erst nach dokumentierter Freigabe erstellt werden.'); return; }
   if(!SUPABASE.client){ showAccessNotice('Das Akten-PDF benötigt eine sichere Verbindung zum gespeicherten Dokumentbestand.'); return; }
   if(!window.PDFLib?.PDFDocument||!window.jspdf?.jsPDF){ showAccessNotice('PDF-Erstellung oder PDF-Zusammenführung ist nicht verfügbar. Bitte Seite neu laden.'); return; }
   try{
@@ -3415,43 +3660,53 @@ function pageCaseList(){
 
 function pageCaseProcessManagement(caseId){
   const c=DB.cases.find(item=>item.id===caseId);
-  if(currentTier()<2) return `<div class="panel"><h2>Zugriff nicht freigegeben</h2><p>Die Vorgangsverwaltung ist ausschließlich für Tier 2 und Tier 3 verfügbar.</p><button class="btn" onclick="go('cases')">Zur Aktenübersicht</button></div>`;
+  if(currentTier()<1) return `<div class="panel"><h2>Zugriff nicht freigegeben</h2><p>Bitte melde dich an, um Aktenvorgänge zu verwalten.</p><button class="btn" onclick="go('cases')">Zur Aktenübersicht</button></div>`;
   if(!c) return `<div class="panel"><h2>Akte nicht gefunden</h2><button class="btn" onclick="go('cases')">Zur Aktenübersicht</button></div>`;
   const active=documentCaseProcessCodes(c);
-  const requests=Array.isArray(c.processLinkRequests)?c.processLinkRequests:[];
-  const pendingCodes=requests.filter(item=>item.status==='Tier-3-Prüfung ausstehend').map(item=>item.processCode);
-  const available=PROCESS_CATALOG.flatMap(category=>category.processes)
+  const legacyRequests=Array.isArray(c.processLinkRequests)?c.processLinkRequests:[];
+  const requests=DB.caseProcessRequests.filter(item=>item.case_id===c.id);
+  const pendingCodes=[...requests.filter(item=>item.status==='Tier-3-Prüfung ausstehend').map(item=>item.process_code),...legacyRequests.filter(item=>item.status==='Tier-3-Prüfung ausstehend').map(item=>item.processCode)];
+  const available=processCatalogCategories().flatMap(category=>category.processes)
     .filter(process=>!active.includes(process.code)&&!pendingCodes.includes(process.code));
   const activeRows=active.map(code=>{
     const process=findProcess(code);
     return `<article class="case-process-item"><span class="process-catalog-code">${esc(code)}</span><div><strong>${esc(process?.title||code)}</strong><small>Aktiv in dieser Akte</small></div><span class="tag decided">Aktiv</span></article>`;
   }).join('')||'<div class="empty">Noch keine zusätzlichen Vorgänge mit dieser Akte verknüpft.</div>';
-  const requestRows=requests.slice().reverse().map(request=>{
+  const requestRows=[...requests.map(request=>({
+    id:request.id,processCode:request.process_code,processTitle:request.process_title,reason:request.reason,
+    status:request.status,requestedByName:request.requested_by_name,requestedTier:request.requested_tier,
+    createdAt:request.created_at,reviewReason:request.review_note,databaseRequest:true
+  })),...legacyRequests].sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0)).map(request=>{
     const process=findProcess(request.processCode);
     const pending=request.status==='Tier-3-Prüfung ausstehend';
-    const actions=currentTier()>=3&&pending?`<div class="actions"><button class="btn small primary" onclick="reviewCaseProcessLink('${esc(c.id)}','${esc(request.id)}',true)">Bestätigen &amp; verknüpfen</button><button class="btn small danger" onclick="reviewCaseProcessLink('${esc(c.id)}','${esc(request.id)}',false)">Ablehnen</button></div>`:'';
-    return `<article class="case-process-request"><div class="case-process-request-head"><div><span class="process-catalog-code">${esc(request.processCode)}</span><strong>${esc(process?.title||request.processCode)}</strong></div><span class="tag ${statusTagClass(request.status)}">${esc(request.status)}</span></div><p>${esc(request.reason||'—')}</p><small>Erstellt von ${esc(request.requestedByName||'Steward')} · Tier ${esc(request.requestedTier||'—')} · ${fmtDateTime(request.createdAt)}</small>${request.reviewReason?`<p class="case-process-review-note"><b>Prüfvermerk:</b> ${esc(request.reviewReason)}</p>`:''}${actions}</article>`;
+    const actions=currentTier()>=3&&pending?`<div class="actions"><button class="btn small primary" onclick="${request.databaseRequest?'reviewManagedCaseProcessRequest':'reviewCaseProcessLink'}('${esc(c.id)}','${esc(request.id)}',true)">Bestätigen &amp; verknüpfen</button><button class="btn small danger" onclick="${request.databaseRequest?'reviewManagedCaseProcessRequest':'reviewCaseProcessLink'}('${esc(c.id)}','${esc(request.id)}',false)">Ablehnen</button></div>`:'';
+    return `<article class="case-process-request"><div class="case-process-request-head"><div><span class="process-catalog-code">${esc(request.processCode)}</span><strong>${esc(request.processTitle||process?.title||request.processCode)}</strong></div><span class="tag ${statusTagClass(request.status)}">${esc(request.status)}</span></div><p>${esc(request.reason||'—')}</p><small>Erstellt von ${esc(request.requestedByName||'Steward')} · Tier ${esc(request.requestedTier||'—')} · ${fmtDateTime(request.createdAt)}</small>${request.reviewReason?`<p class="case-process-review-note"><b>Prüfvermerk:</b> ${esc(request.reviewReason)}</p>`:''}${actions}</article>`;
   }).join('')||'<div class="empty">Noch keine Prozessanfragen vorhanden.</div>';
   const archiveSubmitted=c.archiveWorkflow?.status==='submitted';
   const canCreate=!archiveSubmitted&&c.archiveWorkflow?.status!=='archived'&&!['Archiviert','Entschieden'].includes(c.status);
-  return `<div class="pagehead"><div><div class="eyebrow">Aktenverwaltung · ${esc(c.stw)}</div><h1>Vorgänge verwalten</h1><p>${esc(c.event||'')} · Neue Vorgänge werden außerhalb der Akte erfasst und danach hier dokumentiert.</p></div><div class="actions"><button class="btn" onclick="go('caseform','${esc(c.id)}')">← Zur Akte</button>${currentTier()>=3?'<button class="btn gold" onclick="go(\'process-reviews\')">Prüfungsübersicht</button>':''}</div></div>
+  return `<div class="pagehead"><div><div class="eyebrow">Aktenverwaltung · ${esc(c.stw)}</div><h1>Vorgänge verwalten</h1><p>${esc(c.event||'')} · Tier 1 und 2 können auch Tier-3-Prozesse anfragen. Tier 3 prüft die Anfrage und ordnet sie der Akte zu.</p></div><div class="actions"><button class="btn" onclick="go('caseform','${esc(c.id)}')">← Zur Akte</button>${currentTier()>=3?'<button class="btn gold" onclick="go(\'process-reviews\')">Prüfungsübersicht</button>':''}</div></div>
   <section class="panel case-process-management">
     ${archiveSubmitted?'<div class="note">Diese Akte wurde zur Archivierung eingereicht und wartet auf den endgültigen Abschluss durch Tier 3.</div>':''}
     <div class="case-process-section-title"><div><span class="eyebrow">Aktive Zuordnungen</span><h2>Vorgänge dieser Akte</h2></div><span class="tag">${active.length} aktiv</span></div>
     <div class="case-process-list">${activeRows}</div>
-    ${canCreate?`<form class="case-process-create" onsubmit="requestCaseProcess(event,'${esc(c.id)}')"><div><span class="eyebrow">${currentTier()===3?'Tier 3 · Direktanlage':'Tier 2 · Prüfanfrage'}</span><h3>Vorgang hinzufügen</h3><p>${currentTier()===3?'Tier 3 kann den Vorgang direkt anlegen.':'Die Zuordnung wird erst nach Bestätigung durch Tier 3 aktiviert.'}</p></div><div class="field"><label for="caseProcessCode">Prozess auswählen</label><select id="caseProcessCode" required><option value="">Prozess auswählen …</option>${available.map(process=>`<option value="${esc(process.code)}">${esc(process.code)} · ${esc(process.title)}</option>`).join('')}</select></div><div class="field"><label for="caseProcessReason">Auftrag / Begründung</label><textarea id="caseProcessReason" required maxlength="2000" rows="3" placeholder="Warum ist dieser Vorgang für die Akte erforderlich?"></textarea></div><button class="btn primary" type="submit">${currentTier()===3?'Vorgang anlegen':'Zur Tier-3-Prüfung senden'}</button></form>`:'<p class="note">Diese Akte ist abgeschlossen; weitere Vorgänge können nicht hinzugefügt werden.</p>'}
+    ${canCreate?`<form class="case-process-create" onsubmit="requestCaseProcess(event,'${esc(c.id)}')"><div><span class="eyebrow">${currentTier()===3?'Tier 3 · Direktanlage':`Tier ${currentTier()} · Anfrage an Tier 3`}</span><h3>Vorgang hinzufügen</h3><p>${currentTier()===3?'Tier 3 ordnet den Vorgang direkt zu.':'Die Anfrage erscheint gelb markiert in der Akte und wird erst nach Prüfung durch Tier 3 aktiviert.'}</p></div><div class="field"><label for="caseProcessCode">Prozess auswählen</label><select id="caseProcessCode" required><option value="">Prozess auswählen …</option>${available.map(process=>`<option value="${esc(process.code)}">${esc(process.code)} · ${esc(process.title)}${Number(process.minimumTier||1)>currentTier()?` · Tier ${Number(process.minimumTier||1)}`:''}</option>`).join('')}</select></div><div class="field"><label for="caseProcessReason">Auftrag / Begründung</label><textarea id="caseProcessReason" required maxlength="2000" rows="3" placeholder="Warum ist dieser Vorgang für die Akte erforderlich?"></textarea></div><button class="btn primary" type="submit">${currentTier()===3?'Vorgang anlegen':'Prozessanfrage senden'}</button></form>`:'<p class="note">Diese Akte ist abgeschlossen; weitere Vorgänge können nicht hinzugefügt werden.</p>'}
   </section>
-  <section class="panel"><div class="case-process-section-title"><div><span class="eyebrow">Nachvollziehbare Freigabe</span><h2>Prüfungen &amp; Rückmeldungen</h2></div><span class="tag invest">${requests.filter(item=>item.status==='Tier-3-Prüfung ausstehend').length} offen</span></div><div class="case-process-requests">${requestRows}</div></section>`;
+  <section class="panel"><div class="case-process-section-title"><div><span class="eyebrow">Nachvollziehbare Freigabe</span><h2>Prüfungen &amp; Rückmeldungen</h2></div><span class="tag invest">${requests.filter(item=>item.status==='Tier-3-Prüfung ausstehend').length+legacyRequests.filter(item=>item.status==='Tier-3-Prüfung ausstehend').length} offen</span></div><div class="case-process-requests">${requestRows}</div></section>`;
 }
 
 function pageProcessReviews(){
-  const pending=DB.cases.flatMap(c=>(c.processLinkRequests||[])
+  const pending=DB.caseProcessRequests.filter(request=>request.status==='Tier-3-Prüfung ausstehend').map(request=>({
+    caseRecord:DB.cases.find(item=>item.id===request.case_id),
+    request:{id:request.id,processCode:request.process_code,processTitle:request.process_title,reason:request.reason,requestedByName:request.requested_by_name,createdAt:request.created_at,requestedTier:request.requested_tier},
+    kind:'request'
+  })).filter(item=>item.caseRecord)
+    .concat(DB.cases.flatMap(c=>(c.processLinkRequests||[])
     .filter(request=>request.status==='Tier-3-Prüfung ausstehend')
     .map(request=>({caseRecord:c,request,kind:'link'})))
     .concat(DB.cases.filter(c=>Number(c.processWorkflow?.ownerTier)===3&&['Tier-3-Prüfung ausstehend','CEO-Entscheidung ausstehend'].includes(c.processWorkflow?.approvalStatus))
-      .map(caseRecord=>({caseRecord,request:{processCode:caseRecord.processCode,processTitle:caseRecord.processTitle,reason:caseRecord.description,requestedByName:caseRecord.processWorkflow?.createdByName,createdAt:caseRecord.createdAt,status:caseRecord.processWorkflow?.approvalStatus},kind:'case'})));
+      .map(caseRecord=>({caseRecord,request:{processCode:caseRecord.processCode,processTitle:caseRecord.processTitle,reason:caseRecord.description,requestedByName:caseRecord.processWorkflow?.createdByName,createdAt:caseRecord.createdAt,status:caseRecord.processWorkflow?.approvalStatus},kind:'case'}))));
   return `<div class="pagehead"><div><div class="eyebrow">Arbeitsplatz Tier 3 · Freigaben</div><h1>Vorgangsprüfungen</h1><p>Offene Anfragen aus den Akten prüfen und begründet bestätigen oder ablehnen.</p></div><div class="actions"><button class="btn" onclick="go('tier-office-t3')">Tier-3-Arbeitsplatz</button><button class="btn" onclick="go('cases')">Alle Akten</button></div></div>
-  <section class="panel"><div class="case-process-requests">${pending.map(({caseRecord,request,kind})=>`<article class="case-process-request"><div class="case-process-request-head"><div><span class="process-catalog-code">${esc(request.processCode||'Vorgang')}</span><strong>${esc(request.processTitle||findProcess(request.processCode)?.title||request.processCode||'Vorgang')}</strong></div><span class="tag invest">${esc(request.status||'Tier-3-Prüfung ausstehend')}</span></div><a class="case-process-case-link" href="#${kind==='link'?'case-processes':'caseform'}/${encodeURIComponent(caseRecord.id)}"><b>${esc(caseRecord.stw||'Akte')}</b> · ${esc(caseRecord.event||'Ohne Event')}</a><p>${esc(request.reason||'—')}</p><small>Angefordert von ${esc(request.requestedByName||'Steward')} · ${fmtDateTime(request.createdAt)}</small><button class="btn small primary" onclick="go('${kind==='link'?'case-processes':'caseform'}','${esc(caseRecord.id)}')">Prüfen und entscheiden →</button></article>`).join('')||'<div class="empty"><b>Keine offenen Prüfungen</b>Tier-2-Anfragen und neue Akten warten hier auf eine Entscheidung.</div>'}</div></section>`;
+  <section class="panel"><div class="case-process-requests">${pending.map(({caseRecord,request,kind})=>`<article class="case-process-request"><div class="case-process-request-head"><div><span class="process-catalog-code">${esc(request.processCode||'Vorgang')}</span><strong>${esc(request.processTitle||findProcess(request.processCode)?.title||request.processCode||'Vorgang')}</strong></div><span class="tag invest">${esc(request.status||'Tier-3-Prüfung ausstehend')}</span></div><a class="case-process-case-link" href="#${kind==='link'?'case-processes':'caseform'}/${encodeURIComponent(caseRecord.id)}"><b>${esc(caseRecord.stw||'Akte')}</b> · ${esc(caseRecord.event||'Ohne Event')}</a><p>${esc(request.reason||'—')}</p><small>Angefragt von ${esc(request.requestedByName||'Steward')} · Tier ${esc(request.requestedTier||'—')} · ${fmtDateTime(request.createdAt)}</small><button class="btn small primary" onclick="go('${kind==='link'?'case-processes':'caseform'}','${esc(caseRecord.id)}')">Prüfen und entscheiden →</button></article>`).join('')||'<div class="empty"><b>Keine offenen Prüfungen</b>Neue Prozessanfragen und Akten warten hier auf eine Entscheidung.</div>'}</div></section>`;
 }
 
 async function requestCaseProcess(event,caseId){
@@ -3460,9 +3715,8 @@ async function requestCaseProcess(event,caseId){
   const processCode=document.getElementById('caseProcessCode')?.value||'';
   const reason=document.getElementById('caseProcessReason')?.value.trim()||'';
   const process=findProcess(processCode);
-  if(!c||!process||currentTier()<2||!reason){ showAccessNotice('Bitte einen gültigen Vorgang und eine Begründung angeben.'); return; }
-  if(!canStartProcess(processCode)){ showAccessNotice(`Vorgänge können erst ab Tier 2 angelegt werden.`); return; }
-  if(documentCaseProcessCodes(c).includes(processCode)||(c.processLinkRequests||[]).some(item=>item.processCode===processCode&&item.status==='Tier-3-Prüfung ausstehend')){
+  if(!c||!process||currentTier()<1||!reason){ showAccessNotice('Bitte einen gültigen Vorgang und eine Begründung angeben.'); return; }
+  if(documentCaseProcessCodes(c).includes(processCode)||DB.caseProcessRequests.some(item=>item.case_id===c.id&&item.process_code===processCode&&item.status==='Tier-3-Prüfung ausstehend')||(c.processLinkRequests||[]).some(item=>item.processCode===processCode&&item.status==='Tier-3-Prüfung ausstehend')){
     showAccessNotice('Dieser Vorgang ist bereits aktiv oder wartet schon auf Prüfung.'); return;
   }
   if(c.archiveWorkflow?.status==='submitted'||c.archiveWorkflow?.status==='archived'||['Archiviert','Entschieden'].includes(c.status)){
@@ -3475,12 +3729,52 @@ async function requestCaseProcess(event,caseId){
     c.activeProcessCodes=[...new Set([...(c.activeProcessCodes||[]),...(c.processCode?[c.processCode]:[]),processCode])];
     c.activeProcessHistory=[...(c.activeProcessHistory||[]),{id:uid(),processCode,actorId,actorTier:3,actorName:AUTH.profile?.display_name||'',ts:createdAt,action:'linked'}];
   }else{
-    c.processLinkRequests=[...(c.processLinkRequests||[]),{id:uid(),processCode,reason,requestedById:actorId,requestedByName:AUTH.profile?.display_name||AUTH.profile?.email||'',requestedTier:2,status:'Tier-3-Prüfung ausstehend',createdAt}];
+    if(!SUPABASE.client){ showAccessNotice('Zum Senden einer Prozessanfrage ist eine sichere Supabase-Verbindung erforderlich.'); return; }
+    const inserted=await SUPABASE.client.from('zfc_case_process_requests').insert({
+      case_id:c.id,process_code:processCode,process_title:process.title,reason,
+      requested_by:actorId,requested_by_name:AUTH.profile?.display_name||AUTH.profile?.email||'',
+      requested_tier:currentTier(),status:'Tier-3-Prüfung ausstehend'
+    }).select('*').single();
+    if(inserted.error){ console.error('Case process request failed',inserted.error); showAccessNotice(`Prozessanfrage konnte nicht gesendet werden: ${inserted.error.message}`); return; }
+    DB.caseProcessRequests.unshift(inserted.data);
+    showAccessNotice(`Prozessanfrage für ${process.title} wurde an Tier 3 gesendet.`);
+    render();
+    return;
   }
   c.history=[...(c.history||[]),{ts:createdAt,actorId,actorTier:currentTier(),text:currentTier()===3?`Vorgang ${processCode} durch Tier 3 angelegt.`:`Vorgang ${processCode} zur Tier-3-Prüfung vorgelegt.`}];
   c.updatedAt=createdAt;
   addCaseActivity(c,currentTier()===3?`Vorgang ${processCode} durch Tier 3 angelegt.`:`Vorgang ${processCode} zur Tier-3-Prüfung vorgelegt.`);
   await persistCaseMutation(c,previous,'Vorgang konnte nicht gespeichert werden.');
+}
+
+async function reviewManagedCaseProcessRequest(caseId,requestId,approve){
+  if(currentTier()<3||!SUPABASE.client){ showAccessNotice('Nur Tier 3 kann Prozessanfragen prüfen.'); return; }
+  const c=DB.cases.find(item=>item.id===caseId);
+  const request=DB.caseProcessRequests.find(item=>item.id===requestId&&item.case_id===caseId);
+  if(!c||!request||request.status!=='Tier-3-Prüfung ausstehend'){ showAccessNotice('Diese Prozessanfrage ist nicht mehr offen.'); return; }
+  if(approve&&documentCaseProcessCodes(c).includes(request.process_code)){ showAccessNotice('Der Prozess ist bereits in dieser Akte aktiv.'); return; }
+  const note=window.prompt(approve?'Prüfvermerk zur Freigabe:':'Begründung für die Ablehnung:','');
+  if(note===null) return;
+  if(!note.trim()){ showAccessNotice('Bitte einen Prüfvermerk oder eine Ablehnungsbegründung eintragen.'); return; }
+  if(approve){
+    const previous=JSON.parse(JSON.stringify(c)),now=Date.now(),actorId=AUTH.profile?.id||'';
+    c.activeProcessCodes=[...new Set([...(c.activeProcessCodes||[]),...(c.processCode?[c.processCode]:[]),request.process_code])];
+    c.activeProcessHistory=[...(c.activeProcessHistory||[]),{id:uid(),processCode:request.process_code,actorId,actorTier:3,actorName:AUTH.profile?.display_name||'',ts:now,action:'linked'}];
+    c.history=[...(c.history||[]),{ts:now,actorId,actorTier:3,text:`Tier 3 hat Prozess ${request.process_code} freigegeben: ${note.trim()}`}];
+    c.updatedAt=now;
+    addCaseActivity(c,`Tier 3 hat Prozess ${request.process_code} freigegeben.`);
+    const saved=await persistCaseMutation(c,previous,'Prozesszuordnung konnte nicht gespeichert werden.');
+    if(!saved) return;
+  }
+  const result=await SUPABASE.client.from('zfc_case_process_requests').update({
+    status:approve?'Freigegeben':'Abgelehnt',reviewed_by:AUTH.profile.id,
+    reviewed_by_name:AUTH.profile.display_name||AUTH.profile.email||'',review_note:note.trim(),
+    reviewed_at:new Date().toISOString()
+  }).eq('id',request.id).eq('status','Tier-3-Prüfung ausstehend').select('*').single();
+  if(result.error){ console.error('Case process request review failed',result.error); showAccessNotice(`Prüfvermerk konnte nicht gespeichert werden: ${result.error.message}`); return; }
+  Object.assign(request,result.data);
+  showAccessNotice(approve?'Prozessanfrage freigegeben und der Akte zugeordnet.':'Prozessanfrage abgelehnt und dokumentiert.');
+  render();
 }
 
 async function reviewCaseProcessLink(caseId,requestId,approve){
@@ -4645,9 +4939,10 @@ function renderManageBody(){
 async function loadUserProfiles(container){
   if(Number(AUTH.profile?.access_tier)<3){ container.innerHTML='<div class="panel"><h2>Zugriff verweigert</h2></div>'; return; }
   container.innerHTML='<div class="panel"><div class="loading">Benutzerprofile werden geladen …</div></div>';
-  const result=await SUPABASE.client.from('zfc_user_profiles').select('id,email,display_name,position,access_tier,created_at').order('created_at');
+  const result=await SUPABASE.client.from('zfc_user_profiles').select('id,email,display_name,position,access_tier,access_role,created_at').order('created_at');
   if(result.error){ container.innerHTML=`<div class="panel"><h2>Profile konnten nicht geladen werden</h2><p>${esc(result.error.message)}</p></div>`; return; }
-  container.innerHTML=`<div class="panel"><h2>Neues Konto <b>einladen</b></h2><p class="footer-note">Die Person erhält einen einmaligen Bestätigungslink per E-Mail und wählt nach der Bestätigung ein eigenes Passwort.</p><div class="grid cols-4"><div class="field"><label>Name</label><input id="new_user_name" autocomplete="name" required></div><div class="field"><label>E-Mail</label><input id="new_user_email" type="email" autocomplete="email" required></div><div class="field"><label>Position</label><input id="new_user_position" placeholder="z. B. Steward" required></div><div class="field"><label>Tier</label><select id="new_user_tier"><option value="1">Tier 1</option><option value="2">Tier 2</option><option value="3">Tier 3</option></select></div></div><button class="btn primary" onclick="createManagedUser()">Einladung senden</button><span id="new_user_status" class="footer-note" role="status" style="margin-left:10px"></span><p class="footer-note">Voraussetzung: Edge Function „admin-create-user“ ist deployed und mit APP_URL sowie SUPABASE_SERVICE_ROLE_KEY konfiguriert.</p></div><div class="panel"><h2>Benutzer <b>und Berechtigungen</b></h2><div style="overflow:auto"><table><thead><tr><th>Benutzer</th><th>Position</th><th>Tier</th><th></th></tr></thead><tbody>${result.data.map(profile=>`<tr><td><strong>${esc(profile.display_name||profile.email)}</strong><div class="footer-note">${esc(profile.email)}</div></td><td><input id="position_${profile.id}" value="${esc(profile.position||'Steward')}" aria-label="Position"></td><td><select id="tier_${profile.id}" aria-label="Tier"><option value="1" ${Number(profile.access_tier)===1?'selected':''}>Tier 1</option><option value="2" ${Number(profile.access_tier)===2?'selected':''}>Tier 2</option><option value="3" ${Number(profile.access_tier)===3?'selected':''}>Tier 3</option></select></td><td><button class="btn small primary" onclick="saveUserProfile('${profile.id}')">Speichern</button></td></tr>`).join('')||'<tr><td colspan="4">Noch keine Benutzerprofile vorhanden.</td></tr>'}</tbody></table></div></div>`;
+  const canAssignManager=String(AUTH.profile?.email||'').toLowerCase()==='s.barbosa.galaxy@gmail.com';
+  container.innerHTML=`<div class="panel"><h2>Neues Konto <b>einladen</b></h2><p class="footer-note">Die Person erhält einen einmaligen Bestätigungslink per E-Mail und wählt nach der Bestätigung ein eigenes Passwort.</p><div class="grid cols-4"><div class="field"><label>Name</label><input id="new_user_name" autocomplete="name" required></div><div class="field"><label>E-Mail</label><input id="new_user_email" type="email" autocomplete="email" required></div><div class="field"><label>Position</label><input id="new_user_position" placeholder="z. B. Steward" required></div><div class="field"><label>Tier</label><select id="new_user_tier"><option value="1">Tier 1</option><option value="2">Tier 2</option><option value="3">Tier 3</option></select></div></div><button class="btn primary" onclick="createManagedUser()">Einladung senden</button><span id="new_user_status" class="footer-note" role="status" style="margin-left:10px"></span><p class="footer-note">Voraussetzung: Edge Function „admin-create-user“ ist deployed und mit APP_URL sowie SUPABASE_SERVICE_ROLE_KEY konfiguriert.</p></div><div class="panel"><h2>Benutzer, Tier &amp; <b>Rolle</b></h2><p class="footer-note">Tier 3 Manager erhalten Zugriff auf alle verfügbaren Seiten sowie Prozess-, Richtlinien-, HR- und Formularverwaltung. Die Vergabe dieser Zusatzrolle ist systemadministrativ.</p><div style="overflow:auto"><table><thead><tr><th>Benutzer</th><th>Position</th><th>Tier</th><th>Zusatzrolle</th><th></th></tr></thead><tbody>${result.data.map(profile=>`<tr><td><strong>${esc(profile.display_name||profile.email)}</strong><div class="footer-note">${esc(profile.email)}</div></td><td><input id="position_${profile.id}" value="${esc(profile.position||'Steward')}" aria-label="Position"></td><td><select id="tier_${profile.id}" aria-label="Tier"><option value="1" ${Number(profile.access_tier)===1?'selected':''}>Tier 1</option><option value="2" ${Number(profile.access_tier)===2?'selected':''}>Tier 2</option><option value="3" ${Number(profile.access_tier)===3?'selected':''}>Tier 3</option></select></td><td><select id="role_${profile.id}" aria-label="Zusatzrolle" ${canAssignManager?'':'disabled'}><option value="staff" ${(profile.access_role||'staff')==='staff'?'selected':''}>Mitarbeitende</option><option value="tier3_manager" ${profile.access_role==='tier3_manager'?'selected':''}>Tier 3 Manager</option></select></td><td><button class="btn small primary" onclick="saveUserProfile('${profile.id}')">Speichern</button></td></tr>`).join('')||'<tr><td colspan="5">Noch keine Benutzerprofile vorhanden.</td></tr>'}</tbody></table></div></div>`;
 }
 async function loadHRData(){
   if(HR.loading||currentTier()<3) return;
@@ -4655,7 +4950,7 @@ async function loadHRData(){
   HR.loading=true; HR.error='';
   try{
     const [profiles,staff,reviews,training,activity]=await Promise.all([
-      SUPABASE.client.from('zfc_user_profiles').select('id,email,display_name,position,access_tier,created_at').order('display_name'),
+      SUPABASE.client.from('zfc_user_profiles').select('id,email,display_name,position,access_tier,access_role,created_at').order('display_name'),
       SUPABASE.client.from('zfc_hr_staff_records').select('*').order('updated_at',{ascending:false}),
       SUPABASE.client.from('zfc_hr_reviews').select('*').order('created_at',{ascending:false}),
       SUPABASE.client.from('zfc_hr_training').select('*').order('completed_on',{ascending:false}),
@@ -4969,9 +5264,14 @@ async function saveInvitedPassword(){
 async function saveUserProfile(id){
   const position=document.getElementById(`position_${id}`)?.value.trim()||'Steward';
   const access_tier=Number(document.getElementById(`tier_${id}`)?.value||1);
-  const result=await SUPABASE.client.from('zfc_user_profiles').update({position,access_tier,updated_at:new Date().toISOString()}).eq('id',id);
+  const selectedRole=document.getElementById(`role_${id}`)?.value||'staff';
+  const access_role=access_tier===3?selectedRole:'staff';
+  const canAssignManager=String(AUTH.profile?.email||'').toLowerCase()==='s.barbosa.galaxy@gmail.com';
+  if(access_role==='tier3_manager'&&!canAssignManager){ alert('Nur die Systemadministration darf die Tier-3-Manager-Rolle vergeben.'); return; }
+  if(access_role==='tier3_manager'&&access_tier!==3){ alert('Tier 3 Manager setzt Tier 3 voraus.'); return; }
+  const result=await SUPABASE.client.from('zfc_user_profiles').update({position,access_tier,access_role,updated_at:new Date().toISOString()}).eq('id',id);
   if(result.error){ alert(`Profil konnte nicht gespeichert werden: ${result.error.message}`); return; }
-  if(id===AUTH.profile.id){ AUTH.profile={...AUTH.profile,position,access_tier}; renderAccountBadge(); }
+  if(id===AUTH.profile.id){ AUTH.profile={...AUTH.profile,position,access_tier,access_role}; renderAccountBadge(); }
   alert('Benutzerprofil gespeichert.');
   render();
 }
