@@ -52,13 +52,27 @@ test('driver license numbers are unique four-digit random values',()=>{
   assert.notEqual(number,'1234');
 });
 
-test('Tier 2 cannot start Tier 3-only processes, and process link requests require review',()=>{
+test('Process eligibility comes from the published process definition and requests require review',()=>{
   const context=createAppContext();
-  vm.runInContext(`AUTH.profile={id:'tier-2',display_name:'Tier 2',access_tier:2};`,context);
-  assert.equal(vm.runInContext(`canStartProcess('D1')`,context),true);
-  assert.equal(vm.runInContext(`canStartProcess('D9')`,context),false);
+  vm.runInContext(`AUTH.profile={id:'tier-2',display_name:'Tier 2',access_tier:2};DB.processDefinitions=[
+    {process_code:'PROC-1',title:'Mitarbeiterprozess',minimum_tier:1,is_published:true},
+    {process_code:'PROC-3',title:'Leitungsprozess',minimum_tier:3,is_published:true}
+  ];`,context);
+  assert.equal(vm.runInContext(`canStartProcess('PROC-1')`,context),true);
+  assert.equal(vm.runInContext(`canStartProcess('PROC-3')`,context),false);
+  assert.equal(vm.runInContext(`canStartProcess('D1')`,context),false);
   assert.match(schema,/Eine Prozessanfrage darf nur einmalig durch Tier 2 an Tier 3 vorgelegt werden/);
   assert.match(schema,/Ein neuer Prozess darf erst nach der Bestätigung durch Tier 3 aktiviert werden/);
+});
+
+test('The standard process catalog is cleared and manager definitions drive the public catalog',()=>{
+  const context=createAppContext();
+  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261216000000_database_kb_case_submissions.sql'),'utf8');
+  assert.equal(vm.runInContext(`PROCESS_CATALOG.flatMap(category=>category.processes).length`,context),0);
+  assert.match(migration,/delete from public\.zfc_process_definitions/);
+  vm.runInContext(`AUTH.profile={id:'tier-1',access_tier:1};DB.processDefinitions=[{process_code:'HR-1',title:'HR-Antrag',purpose:'Personalvorgang',category:'admin',minimum_tier:1,is_published:true}];`,context);
+  assert.equal(vm.runInContext(`canStartProcess('HR-1')`,context),true);
+  assert.equal(vm.runInContext(`processCatalogCategories().flatMap(category=>category.processes)[0].title`,context),'HR-Antrag');
 });
 
 test('Tier 2 can view Tier 1 areas and Tier 3 can view every registered area',()=>{
@@ -320,6 +334,38 @@ test('Unpublished form templates stay available to open existing documents only'
   const appSource=fs.readFileSync(require.resolve('../app.js'),'utf8');
   const options=appSource.slice(appSource.indexOf('function documentOptionList('),appSource.indexOf('function pageDocumentCreate('));
   assert.ok(options.includes('(!type.managedTemplate||type.isPublished)'));
+});
+
+test('Database KB combines published policies, process descriptions, and forms for keyword search',()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'staff',access_tier:1};DB.databaseKBEntries=[{id:'rule-1',title:'Personalrichtlinie',category:'Richtlinie',summary:'HR Ablauf',content:'Antrag prüfen',keywords:['urlaub'],is_published:true}];DB.processDefinitions=[{id:'p-1',process_code:'HR-1',title:'Urlaubsprozess',purpose:'Abwesenheit beantragen',summary:'Freigabe dokumentieren',keywords:['urlaub'],publish_to_kb:true,is_published:false}];DB.documentTemplates=[{id:'d-1',title:'Urlaubsformular',description:'Antrag',fields:['Zeitraum'],keywords:['urlaub'],publish_to_kb:true}];`,context);
+  const items=JSON.parse(JSON.stringify(vm.runInContext('databaseKBItems()',context)));
+  assert.equal(items.length,3);
+  assert.ok(items.every(item=>item.keywords.includes('urlaub')));
+  const page=vm.runInContext('pageDatabaseKB()',context);
+  assert.match(page,/Personalrichtlinie/);
+  assert.match(page,/Urlaubsprozess/);
+  assert.match(page,/Urlaubsformular/);
+});
+
+test('Case review handoff exposes review and signature routes and gates the complete case PDF',()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'staff-1',display_name:'Mitarbeiter',access_tier:1};DB.caseSubmissions=[];`,context);
+  const panel=vm.runInContext(`caseSubmissionPanel({id:'case-1'})`,context);
+  assert.match(panel,/Zur Prüfung einsenden/);
+  assert.match(panel,/Zur Unterschrift einsenden/);
+  vm.runInContext(`DB.caseSubmissions=[{id:'submission-1',case_id:'case-1',route:'signature',status:'awaiting_signature',created_at:'2026-12-15T10:00:00Z'}];`,context);
+  assert.equal(vm.runInContext(`caseBundleAllowed({id:'case-1',status:'Entschieden'})`,context),false);
+  vm.runInContext(`DB.caseSubmissions[0].status='signed';`,context);
+  assert.equal(vm.runInContext(`caseBundleAllowed({id:'case-1',status:'Offen'})`,context),true);
+});
+
+test('Tier 3 Application Center offers assignment, return, approval, and signature actions',()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'manager',display_name:'Manager',access_tier:3};CASE_REVIEW.profilesLoaded=true;DB.caseReviewProfiles=[{id:'staff-1',display_name:'Mitarbeiter',email:'staff@example.test',access_tier:1}];DB.cases=[{id:'case-1',stw:'STW-1',event:'GP Test',description:'Case summary'}];DB.caseSubmissions=[{id:'sub-1',case_id:'case-1',route:'signature',status:'awaiting_signature',requested_by:'staff-1',requested_by_name:'Mitarbeiter',created_at:'2026-12-15T10:00:00Z',history:[]}];`,context);
+  const page=vm.runInContext('pageCaseReviewCenter()',context);
+  for(const action of ['Akte öffnen / bearbeiten','Übernehmen','An Einreicher zurückgeben','Weiterleiten','Unterschrift dokumentieren']) assert.ok(page.includes(action));
+  assert.match(page,/Mitarbeiter · Tier 1/);
 });
 
 test('A complete case PDF remains unavailable until approval',()=>{

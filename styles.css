@@ -1452,3 +1452,28 @@ nav.mainnav .navgroup:last-child .navitem.active{border:1px solid rgba(255,59,95
 @media(prefers-reduced-motion:reduce){
   #sidebar,.nav-toggle{transition:none!important;}
 }
+
+.database-kb-search{display:grid;gap:8px;margin-bottom:18px;border-top:2px solid var(--cyan);}
+.database-kb-search label{font-weight:700;color:var(--white);}
+.database-kb-search input{width:100%;padding:13px 15px;border:1px solid var(--line);border-radius:7px;background:var(--black-3);color:var(--white);font:inherit;}
+.database-kb-search small,.kb-published-note{color:var(--grey);font-size:11px;}
+.database-kb-editor{margin-bottom:20px;border-top:2px solid var(--gold);}
+.database-kb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:16px;}
+.database-kb-card{margin:0;padding:20px;border-top:2px solid rgba(65,217,255,.55);}
+.database-kb-card[hidden]{display:none;}
+.kb-card-heading,.case-submission-heading,.case-review-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.database-kb-card h2{margin:14px 0 8px;color:var(--white);font-size:20px;text-transform:none;letter-spacing:0;}
+.kb-summary{color:var(--grey);line-height:1.55;}
+.kb-content{margin:14px 0;color:#d4d8da;line-height:1.65;overflow-wrap:anywhere;}
+.kb-keywords{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0;}
+.kb-keywords span{padding:4px 8px;border:1px solid rgba(65,217,255,.2);border-radius:99px;color:#8de9ff;font:10px var(--mono);}
+.case-submission-panel{margin:18px 0;border-color:rgba(244,200,75,.25);border-left:3px solid var(--gold);}
+.case-submission-panel h2{margin:4px 0 0;color:var(--white);text-transform:none;letter-spacing:0;}
+.case-submission-panel .actions{margin-top:12px;}
+.case-review-queue{display:grid;gap:14px;}
+.case-review-card{margin:0;border-top:2px solid var(--gold);}
+.case-review-card h2{margin:5px 0;color:var(--white);font-size:19px;text-transform:none;letter-spacing:0;}
+.case-review-card p{color:var(--grey);line-height:1.55;}
+.case-review-meta{display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 0;color:#9daab0;font-size:11px;}
+.case-review-card select{min-width:min(100%,320px);}
+@media(max-width:640px){.case-review-card-head,.case-submission-heading{align-items:flex-start;flex-direction:column;}.case-review-card .actions{align-items:stretch;flex-direction:column;}.case-review-card .actions .btn{width:100%;}}
