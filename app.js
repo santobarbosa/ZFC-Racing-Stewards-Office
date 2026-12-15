@@ -1862,7 +1862,7 @@ function render(){
   else if(ROUTE.page==='document-templates') main.innerHTML = pageDocumentTemplates();
   else if(ROUTE.page==='database-kb') main.innerHTML = pageDatabaseKB();
   else if(ROUTE.page==='case-review-center') main.innerHTML = pageCaseReviewCenter();
-  else if(ROUTE.page==='processes') main.innerHTML = pageProcesses();
+  else if(ROUTE.page==='processes') main.innerHTML = pageProcessCatalog();
   else if(ROUTE.page==='manage') main.innerHTML = pageManage();
   else if(ROUTE.page==='hr') main.innerHTML = pageHR(ROUTE.id);
   else if(ROUTE.page==='set-password') main.innerHTML = pageSetPassword();
