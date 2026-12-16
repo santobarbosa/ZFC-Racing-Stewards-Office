@@ -375,3 +375,172 @@ test('A complete case PDF remains unavailable until approval',()=>{
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'legacy',status:'Offen'})`,context),false);
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'legacy',status:'Entschieden'})`,context),true);
 });
+
+test('New steward cases can be saved before being sent for review or signature',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'tier-2',access_tier:2};let handoffCalls=[];saveCase=async(...args)=>{handoffCalls.push(['save',...args]);return 'case-new';};submitCaseForReview=async(...args)=>handoffCalls.push(['submit',...args]);`,context);
+  const form=vm.runInContext('pageCaseForm(null)',context);
+  assert.match(form,/Speichern &amp; zur Prüfung einsenden/);
+  assert.match(form,/Speichern &amp; zur Unterschrift einsenden/);
+  await vm.runInContext(`saveNewCaseAndSubmit('signature')`,context);
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('handoffCalls',context))),[
+    ['save','',false],['submit','case-new','signature']
+  ]);
+});
+
+test('Vehicle damage claims are restricted to Tier 3 and document insurance versus team liability',()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'tier-1',access_tier:1};`,context);
+  assert.equal(vm.runInContext(`canAccessPage('vehicle-damage-claims')`,context),false);
+  assert.match(vm.runInContext(`pageVehicleDamageClaims()`,context),/nur für Tier 3/);
+  vm.runInContext(`AUTH.profile={id:'manager',access_tier:3,access_role:'tier3_manager'};DB.teams=[{id:'causing',name:'Verursacher Team'},{id:'affected',name:'Eigenes Team'}];`,context);
+  assert.equal(vm.runInContext(`canAccessPage('vehicle-damage-claims')`,context),true);
+  assert.match(vm.runInContext(`damageClaimPaymentSummary({details:{insurance_covered:true,insurer_amount:'1250',currency:'EUR',causing_team_id:'causing'}})`,context),/Teamanteil 0,00/);
+  assert.match(vm.runInContext(`damageClaimPaymentSummary({details:{payment_responsibility:'causing_team',invoice_amount:'1250',currency:'EUR',causing_team_id:'causing'}})`,context),/Verursacher Team/);
+  assert.match(vm.runInContext(`damageClaimWorkflowGuide()`,context),/Extern abrechnen/);
+});
+
+test('Damage claim PDF contains evidence, invoice, insurance decision, and external-payment disclaimer',()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'manager',access_tier:3};
+    let pdfText=[],pdfFilename='';
+    const pdfMock={setFont(){},setFontSize(){},setTextColor(){},setDrawColor(){},line(){},text(value){pdfText.push(String(value));},splitTextToSize(value){return [String(value)];},addPage(){},getNumberOfPages(){return 1;},setPage(){},save(value){pdfFilename=value;}};
+    window.jspdf={jsPDF:function(){return pdfMock;}};
+    DB.vehicleDamageClaims=[{id:'claim-1',claim_number:'ZFC-SCH-2026-001',status:'approved',created_at:'2026-12-15T10:00:00Z',updated_at:'2026-12-15T11:00:00Z',details:{event:'GP Test',vehicle_number:'17',causing_team_id:'team-a',affected_team_id:'team-b',evidence:'Replay: https://example.test/replay',invoice_number:'INV-42',invoice_amount:'1250',currency:'EUR',insurance_covered:true,insurer_amount:'1250',payment_responsibility:'insurance'},history:[{ts:'2026-12-15T10:00:00Z',action:'Schaden anerkannt',actorName:'Manager',actorTier:3,reason:'Belege geprüft'}]}];
+  `,context);
+  vm.runInContext(`downloadVehicleDamageClaimPdf('claim-1')`,context);
+  const rendered=JSON.parse(JSON.stringify(vm.runInContext('pdfText.join(" ")',context)));
+  assert.match(rendered,/INV-42/);
+  assert.match(rendered,/https:\/\/example\.test\/replay/);
+  assert.match(rendered,/Diese Akte veranlasst keine Buchung/);
+  assert.match(vm.runInContext('pdfFilename',context),/ZFC-SCH-2026-001-akte-abrechnung\.pdf/);
+});
+
+test('ZFC Care coverage records a zero team share without writing to team finance',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'manager',display_name:'Manager',access_tier:3};
+    const initial={id:'claim-1',claim_number:'ZFC-SCH-1',status:'approved',updated_at:'2026-12-15T10:00:00Z',details:{invoice_amount:'900',currency:'EUR',causing_team_id:'team-a',affected_team_id:'team-b',payment_responsibility:'causing_team'},history:[]};
+    DB.vehicleDamageClaims=[initial];DB.finance=[{id:'finance-1',amount:42}];
+    let updatePayload={},updateTable='';
+    const query={update(payload){updatePayload=payload;return this;},eq(){return this;},select(){return this;},single(){return Promise.resolve({data:{...DB.vehicleDamageClaims[0],...updatePayload,updated_at:'2026-12-15T11:00:00Z'},error:null});}};
+    SUPABASE.client={from(table){updateTable=table;return query;}};
+    window.prompt=()=> 'Versicherung hat die Rechnung bestätigt.';
+    showAccessNotice=()=>{};render=()=>{};
+  `,context);
+  await vm.runInContext(`actOnVehicleDamageClaim('claim-1','insure')`,context);
+  assert.equal(vm.runInContext('updateTable',context),'zfc_vehicle_damage_claims');
+  assert.equal(vm.runInContext('updatePayload.status',context),'approved');
+  assert.equal(vm.runInContext('updatePayload.details.insurance_covered',context),true);
+  assert.equal(vm.runInContext('updatePayload.details.payment_responsibility',context),'insurance');
+  assert.match(vm.runInContext(`damageClaimPaymentSummary(DB.vehicleDamageClaims[0])`,context),/Teamanteil 0,00/);
+  assert.equal(vm.runInContext('DB.finance[0].amount',context),42);
+});
+
+test('Vehicle damage claim storage is restricted by RLS and stamps the Tier-3 actor',()=>{
+  const schema=fs.readFileSync(require.resolve('../supabase_schema.sql'),'utf8');
+  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261217000000_vehicle_damage_claims.sql'),'utf8');
+  for(const sql of [schema,migration]){
+    assert.match(sql,/create table if not exists public\.zfc_vehicle_damage_claims/);
+    assert.match(sql,/create policy zfc_vehicle_damage_claims_tier3_all[\s\S]*?public\.zfc_current_tier\(\) >= 3/);
+    assert.match(sql,/Schadenmeldungen dürfen nur durch Tier 3 bearbeitet werden/);
+    assert.match(sql,/new\.updated_by := auth\.uid\(\)/);
+    assert.match(sql,/grant select, insert, update on public\.zfc_vehicle_damage_claims to authenticated/);
+  }
+});
+
+test('Quick documents offer ready-to-fill request, race report, notice, and review PDFs',()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'staff',display_name:'Steward',access_tier:1};DB.documentTemplates=[];`,context);
+  const page=vm.runInContext('pageQuickDocuments()',context);
+  for(const title of ['Antrag an ZFC Racing','Rennvorfallmeldung','Offizielle Mitteilung','Teilnahme- oder Änderungsantrag','Prüf- und Freigabevermerk','Allgemeines Schreiben']) {
+    assert.ok(page.includes(title),`Quick documents should include ${title}`);
+  }
+  assert.match(page,/quickDocumentPreview/);
+  assert.match(page,/PDF erstellen und herunterladen/);
+  assert.match(page,/nicht automatisch in einer Akte gespeichert/);
+});
+
+test('Quick-document PDF paginates long form answers and includes a clear output status',()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'staff',display_name:'Steward',access_tier:1};DB.documentTemplates=[];
+    const values={quickDocumentType:{value:'race-report'},quickDocumentStatus:{value:'Ausfertigung'}};
+    document.getElementById=id=>values[id]||null;
+    let activePage=1,pdfText=[],filename='';
+    const pdfMock={
+      setFont(){},setFontSize(){},setTextColor(){},setDrawColor(){},setLineWidth(){},line(){},
+      text(value,x,y){pdfText.push({value:String(value),page:activePage,y});},
+      splitTextToSize(value){const text=String(value);return text.match(/.{1,28}/g)||[''];},
+      addPage(){activePage++;},getNumberOfPages(){return activePage;},setPage(page){activePage=page;},
+      save(value){filename=value;}
+    };
+    window.jspdf={jsPDF:function(){return pdfMock;}};
+    for(let i=0;i<9;i++) values['quickDocumentField'+i]={value:'Langer Sachverhalt '.repeat(55)};
+    let accessMessage='';showAccessNotice=message=>{accessMessage=message;};
+  `,context);
+  vm.runInContext('downloadQuickDocumentPdf()',context);
+  assert.equal(vm.runInContext('accessMessage',context),'');
+  assert.match(vm.runInContext('filename',context),/rennvorfallmeldung-ausfertigung/);
+  assert.ok(vm.runInContext('activePage',context)>1,'long answers should continue on additional pages');
+  const pdfText=JSON.parse(JSON.stringify(vm.runInContext('pdfText.map(item=>item.value).join(" ")',context)));
+  assert.match(pdfText,/AUSFERTIGUNG/);
+  assert.match(pdfText,/Langer Sachverhalt/);
+  assert.match(pdfText,/Seite 2 \//);
+});
+
+test('Publishing a Database KB entry requires a fresh preview of the saved content',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'manager',access_tier:3};
+    const values={
+      kbTitle:{value:'Test-Richtlinie'},kbCategory:{value:'Richtlinie'},kbSummary:{value:'Kurzinfo'},
+      kbContent:{value:'Vollständiger Inhalt'},kbKeywords:{value:'Rennen\\nAntrag'},kbPublished:{checked:true}
+    };
+    const preview={innerHTML:''},note={textContent:''},form={dataset:{},querySelector(){return note;}};
+    document.getElementById=id=>values[id]||null;
+    document.querySelector=selector=>selector==='.database-kb-editor form'?form:null;
+    let databaseWrites=0,accessMessage='';
+    showAccessNotice=message=>{accessMessage=message;};
+    SUPABASE.client={from(){databaseWrites++;throw new Error('Should not write before preview');}};
+  `,context);
+  await vm.runInContext(`saveDatabaseKBEntry({preventDefault(){}})`,context);
+  assert.equal(vm.runInContext('databaseWrites',context),0);
+  assert.match(vm.runInContext('accessMessage',context),/Vorschau/);
+  vm.runInContext(`
+    document.getElementById=id=>id==='databaseKBPreview'?preview:values[id]||null;
+  `,context);
+  vm.runInContext('previewDatabaseKBEntry()',context);
+  assert.match(vm.runInContext('preview.innerHTML',context),/Test-Richtlinie/);
+  assert.match(vm.runInContext('preview.innerHTML',context),/VORSCHAU · NICHT VERÖFFENTLICHT/);
+  vm.runInContext('invalidateKnowledgePreview(form)',context);
+  assert.equal(vm.runInContext('form.dataset.previewSignature',context),'');
+  assert.match(vm.runInContext('note.textContent',context),/Änderungen erkannt/);
+});
+
+test('Publishing a custom document form to the Database KB also requires its preview',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'manager',access_tier:3};ROUTE={page:'document-templates',id:null};DB.documentTemplates=[];
+    const values={
+      templateTitle:{value:'Team-Antrag'},templateDescription:{value:'Kurze Team-Anträge'},
+      templateFields:{value:'Team\\nBegründung'},templateKeywords:{value:'Team\\nAntrag'},
+      templateKB:{checked:true},templatePublished:{checked:true}
+    };
+    const preview={innerHTML:''},note={textContent:''},form={dataset:{},querySelector(){return note;}};
+    document.getElementById=id=>values[id]||null;
+    document.querySelector=selector=>selector==='.management-card-grid form'?form:null;
+    document.querySelectorAll=selector=>selector==='input[name="templateTier"]:checked'?[{value:'1'},{value:'2'}]:[];
+    let databaseWrites=0,accessMessage='';
+    showAccessNotice=message=>{accessMessage=message;};
+    SUPABASE.client={from(){databaseWrites++;throw new Error('Should not write before preview');}};
+  `,context);
+  await vm.runInContext(`saveDocumentTemplate({preventDefault(){}})`,context);
+  assert.equal(vm.runInContext('databaseWrites',context),0);
+  assert.match(vm.runInContext('accessMessage',context),/Database-KB-Vorschau/);
+  vm.runInContext(`document.getElementById=id=>id==='documentTemplateKBPreview'?preview:values[id]||null;`,context);
+  vm.runInContext('previewDocumentTemplateForKB()',context);
+  assert.match(vm.runInContext('preview.innerHTML',context),/Team-Antrag/);
+  assert.match(vm.runInContext('preview.innerHTML',context),/Fertigformular/);
+});

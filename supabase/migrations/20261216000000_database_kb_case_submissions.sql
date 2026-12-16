@@ -8,6 +8,7 @@ alter table public.zfc_process_definitions
 
 delete from public.zfc_process_definitions;
 
+
 alter table public.zfc_document_templates
 	add column if not exists keywords text[] not null default array[]::text[],
 	add column if not exists publish_to_kb boolean not null default false;

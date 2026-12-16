@@ -6,7 +6,7 @@ const SUPABASE_CONFIG = {
   url: 'https://ktvcwyrsayoggjiapnln.supabase.co', // Project URL, z. B. https://xxxx.supabase.co
   anonKey: 'sb_publishable_EEM214FLVj0CA3hkPq4BCg_1dFAZmvr' // anon/public key
 };
-const DB = { teams: [], drivers: [], cases: [], caseDocuments: [], caseDocumentEvents: [], transfers: [], finance: [], financeSettings: null, esportSetups: [], marketRequests: [], escalations: [], caseActivityLog: [], deletedCaseLog: [], processDefinitions: [], documentTemplates: [], caseProcessRequests: [], databaseKBEntries: [], caseSubmissions: [], caseReviewProfiles: [] };
+const DB = { teams: [], drivers: [], cases: [], caseDocuments: [], caseDocumentEvents: [], transfers: [], finance: [], financeSettings: null, esportSetups: [], marketRequests: [], escalations: [], caseActivityLog: [], deletedCaseLog: [], processDefinitions: [], documentTemplates: [], caseProcessRequests: [], databaseKBEntries: [], caseSubmissions: [], caseReviewProfiles: [], vehicleDamageClaims: [] };
 const KEYS = { teams:'zfc_teams_v1', drivers:'zfc_drivers_v1', cases:'zfc_cases_v1', transfers:'zfc_transfers_v1', finance:'zfc_finance_v1', financeSettings:'zfc_finance_settings_v1', esportSetups:'zfc_esport_setups_v1', marketRequests:'zfc_market_requests_v1', escalations:'zfc_escalations_v1', caseActivityLog:'zfc_case_activity_log_v1', deletedCaseLog:'zfc_deleted_case_log_v1', supabase:'zfc_supabase_config_v1' };
 let SUPABASE = { client:null, channel:null, applyingRemote:false, status:'Nicht verbunden', baseState:null, lastSyncError:null };
 let AUTH = { session:null, profile:null, authSubscription:null, loginIntroRequested:false };
@@ -14,6 +14,15 @@ let TIER_CHAT = { messages:[], loading:false, sending:false, error:'', connected
 const CASE_DOCUMENTS = { loading:new Set(), loaded:new Set(), errorByCase:new Map(), saving:false };
 const CASE_FINANCIAL = { loading:new Set(), loaded:new Set(), records:new Map(), errors:new Map() };
 const CASE_REVIEW = { profilesLoading:false, profilesLoaded:false, profilesError:'' };
+const DAMAGE_CLAIMS = { loading:false, loaded:false, error:'' };
+const QUICK_DOCUMENT_PRESETS = [
+  {key:'request',title:'Antrag an ZFC Racing',description:'Strukturierter Antrag mit Begründung und gewünschter Maßnahme.',fields:['Antragsteller / Team','Antragsart','Betreff','Sachverhalt und Begründung','Beantragte Maßnahme','Gewünschter Termin / Frist','Anlagen und Nachweise']},
+  {key:'race-report',title:'Rennvorfallmeldung',description:'Meldung eines Vorfalls während eines Rennens oder einer Session.',fields:['Event / Grand Prix','Session und Runde / Zeitpunkt','Meldende Person / Team','Beteiligte Fahrer / Teams','Streckenabschnitt','Sachverhalt','Beobachtete Folgen','Beweise / Replay-Referenzen','Gewünschte Prüfung']},
+  {key:'official-notice',title:'Offizielle Mitteilung',description:'Formelle Mitteilung an Fahrer, Team oder Liga.',fields:['Empfänger / Team','Betreff','Bezug / Aktenzeichen','Mitteilung','Erforderliche Rückmeldung oder Maßnahme','Frist / Gültigkeitsdatum','Kontaktstelle']},
+  {key:'participation',title:'Teilnahme- oder Änderungsantrag',description:'Antrag auf Teilnahme, Abmeldung oder Änderung einer Meldung.',fields:['Antragsteller / Team','Event / Session','Beantragte Änderung','Betroffene Fahrer / Fahrzeuge','Begründung','Gültig ab / Frist','Anlagen / Nachweise']},
+  {key:'review-note',title:'Prüf- und Freigabevermerk',description:'Nachvollziehbarer interner Vermerk zu einer Prüfung oder Freigabe.',fields:['Prüfgegenstand','Zuständige Stelle / Prüfer','Prüfgrundlage','Ergebnis der Prüfung','Begründung und offene Punkte','Entscheidung / Freigabeumfang','Nächste Schritte']},
+  {key:'general-letter',title:'Allgemeines Schreiben',description:'Freies, sauber gegliedertes Schreiben mit Empfänger und Signatur.',fields:['Empfänger','Betreff','Anlass und Bezug','Nachricht','Gewünschte Reaktion / Frist','Anlagen']}
+];
 const HR = { profiles:[], staffRecords:[], reviews:[], training:[], activity:[], loading:false, loaded:false, refreshQueued:false, error:'', editingReviewId:null, editingTrainingId:null };
 let JARVES_BOOT_TIMERS=[];
 let syncQueue = Promise.resolve();
@@ -40,6 +49,13 @@ function defaultTeams(){
     {id:'audi',name:'Audi',color:'#BB0A30',country:'Deutschland'},
     {id:'cadillac',name:'Cadillac',color:'#8A8D8F',country:'USA'},
   ];
+}
+async function saveNewCaseAndSubmit(route){
+  if(currentTier()>=3){ showAccessNotice('Tier 3 kann direkt im Application Center prüfen und unterschreiben.'); return; }
+  if(!['review','signature'].includes(route)){ showAccessNotice('Ungültiger Übergabeweg.'); return; }
+  const savedCaseId=await saveCase(ROUTE.id||'',false);
+  if(!savedCaseId) return;
+  await submitCaseForReview(savedCaseId,route);
 }
 const TEAM_LOGOS = {
   redbull:'https://cdn.simpleicons.org/redbull/ffffff',
@@ -430,6 +446,8 @@ async function initSupabase(){
     const authListener=SUPABASE.client.auth.onAuthStateChange((event,session)=>{
       if(event==='SIGNED_OUT'){
         AUTH.session=null; AUTH.profile=null; AUTH.loginIntroRequested=false;
+        DB.vehicleDamageClaims=[];
+        Object.assign(DAMAGE_CLAIMS,{loading:false,loaded:false,error:''});
         TIER_CHAT={messages:[],loading:false,sending:false,error:'',connected:false};
         CASE_FINANCIAL.loading.clear(); CASE_FINANCIAL.loaded.clear(); CASE_FINANCIAL.records.clear(); CASE_FINANCIAL.errors.clear();
         Object.assign(HR,{profiles:[],staffRecords:[],reviews:[],training:[],activity:[],loaded:false,loading:false,refreshQueued:false,error:'',editingReviewId:null,editingTrainingId:null});
@@ -1211,11 +1229,138 @@ async function toggleManagedProcess(id,published){
   if(index>=0) DB.processDefinitions[index]=result.data;
   render();
 }
+function quickDocumentTypes(){
+  const managed=DB.documentTemplates.filter(template=>template.is_published&&
+    (template.available_tiers||[]).map(Number).includes(currentTier())).map(template=>({
+      key:`template-${template.id}`,title:template.title,description:template.description||'Freigegebene Formularvorlage',
+      fields:Array.isArray(template.fields)?template.fields:[]
+    }));
+  return [...QUICK_DOCUMENT_PRESETS,...managed];
+}
+function quickDocumentType(){
+  return quickDocumentTypes().find(type=>type.key===(document.getElementById('quickDocumentType')?.value||''))
+    ||quickDocumentTypes()[0];
+}
+function quickDocumentValues(type=quickDocumentType()){
+  return (type?.fields||[]).map((label,index)=>({
+    label,
+    value:document.getElementById(`quickDocumentField${index}`)?.value?.trim()||''
+  }));
+}
+function pageQuickDocuments(){
+  const types=quickDocumentTypes(), selected=types[0];
+  if(!selected) return '<div class="panel empty">Es sind keine Dokumentvorlagen verfügbar.</div>';
+  return `<div class="pagehead"><div><div class="eyebrow">ZFC Racing · PDF-Werkstatt</div><h1>Sofort-<b>Dokumente</b></h1><p>Wähle ein vorbereitetes Schreiben, fülle die Felder aus und prüfe die A4-Vorschau. Die PDF wird direkt erstellt und nicht automatisch in einer Akte gespeichert.</p></div><div class="actions"><button class="btn" onclick="go('database-kb')">Zur Database KB</button></div></div>
+    <div class="quick-document-layout"><section class="panel quick-document-form"><div class="eyebrow">1 · Dokumenttyp und Angaben</div><div class="field"><label for="quickDocumentType">Vorlage</label><select id="quickDocumentType">${types.map(type=>`<option value="${escAttr(type.key)}">${esc(type.title)}</option>`).join('')}</select><small>${esc(selected.description)}</small></div><div class="field"><label for="quickDocumentStatus">PDF-Ausgabe</label><select id="quickDocumentStatus"><option value="Entwurf">Entwurf (gekennzeichnet)</option><option value="Ausfertigung">Ausfertigung</option></select></div><div id="quickDocumentFields">${quickDocumentFieldsHtml(selected)}</div><div class="quick-document-privacy">Sofort-PDFs werden nur in deinem Browser erzeugt. Zum revisionssicheren Ablegen in einer Akte nutze den Dokumentvorgang der Akte.</div><button class="btn primary" type="button" onclick="downloadQuickDocumentPdf()">PDF erstellen und herunterladen</button></section>
+    <section class="panel quick-document-preview-panel"><div class="eyebrow">2 · Live-Vorschau</div><div id="quickDocumentPreview" aria-live="polite"></div></section></div>`;
+}
+function quickDocumentFieldsHtml(type){
+  return (type?.fields||[]).map((label,index)=>`<div class="field"><label for="quickDocumentField${index}">${esc(label)}</label><textarea id="quickDocumentField${index}" rows="${/sachverhalt|begründung|mitteilung|nachweise|beweise|stellungnahme|bericht|grundlage/i.test(label)?3:2}" placeholder="${escAttr(label)} …"></textarea></div>`).join('');
+}
+function renderQuickDocumentFields(){
+  const type=quickDocumentType(), fields=document.getElementById('quickDocumentFields');
+  if(!fields||!type) return;
+  fields.innerHTML=quickDocumentFieldsHtml(type);
+  renderQuickDocumentPreview();
+}
+function renderQuickDocumentPreview(){
+  const node=document.getElementById('quickDocumentPreview'),type=quickDocumentType();
+  if(!node||!type) return;
+  const values=quickDocumentValues(type), status=document.getElementById('quickDocumentStatus')?.value||'Entwurf';
+  const author=AUTH.profile?.display_name||AUTH.profile?.email||'ZFC Racing Stewards Office';
+  node.innerHTML=`<article class="quick-document-sheet"><header><span>ZFC <b>RACING</b></span><small>STEWARD OFFICE · ${esc(status==='Entwurf'?'ENTWURF':'AUSFERTIGUNG')}</small></header><div class="quick-document-sheet-meta">${esc(today())} · ${esc(author)}</div><h2>${esc(type.title)}</h2><p class="quick-document-sheet-intro">${esc(type.description||'Offizielles Dokument')}</p>${values.map(item=>`<section class="quick-document-sheet-field"><h3>${esc(item.label)}</h3><p>${item.value?nl2br(esc(item.value)):'<span class="quick-document-placeholder">Noch nicht ausgefüllt</span>'}</p></section>`).join('')}<footer><span>Erstellt am ${esc(today())}</span><span>ZFC Racing · Stewards Office</span></footer></article>`;
+}
+function downloadQuickDocumentPdf(){
+  const type=quickDocumentType();
+  if(!type){ showAccessNotice('Bitte zuerst eine verfügbare Vorlage auswählen.'); return; }
+  if(!window.jspdf?.jsPDF){ showAccessNotice('PDF-Engine nicht verfügbar. Bitte Seite neu laden.'); return; }
+  try{
+    const status=document.getElementById('quickDocumentStatus')?.value||'Entwurf';
+    const author=AUTH.profile?.display_name||AUTH.profile?.email||'ZFC Racing Stewards Office';
+    const values=quickDocumentValues(type),pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+    const left=18,right=192,bottom=272,lineHeight=5;
+    let y=20;
+    const header=()=>{
+      pdf.setFont('helvetica','bold');pdf.setFontSize(12);pdf.setTextColor(200,16,46);
+      pdf.text('ZFC RACING',left,12);
+      pdf.setFont('helvetica','normal');pdf.setFontSize(8);pdf.setTextColor(95,95,95);
+      pdf.text(`STEWARD OFFICE · ${status==='Entwurf'?'ENTWURF':'AUSFERTIGUNG'}`,right,12,{align:'right'});
+      pdf.setDrawColor(200,16,46);pdf.setLineWidth(.7);pdf.line(left,16,right,16);
+    };
+    const ensureSpace=height=>{
+      if(y+height>bottom){pdf.addPage();header();y=24;}
+    };
+    header();
+    pdf.setFont('helvetica','bold');pdf.setFontSize(19);pdf.setTextColor(25,25,25);
+    const titleLines=pdf.splitTextToSize(type.title,right-left);
+    titleLines.forEach(line=>{ensureSpace(9);pdf.text(line,left,y);y+=8;});
+    pdf.setFont('helvetica','normal');pdf.setFontSize(9);pdf.setTextColor(90,90,90);
+    pdf.text(`Erstellt am ${today()} · ${author}`,left,y+2);y+=12;
+    pdf.setDrawColor(220,220,220);pdf.line(left,y,right,y);y+=7;
+    values.forEach(({label,value})=>{
+      const labelLines=pdf.splitTextToSize(label.toUpperCase(),right-left);
+      const contentLines=pdf.splitTextToSize(value||'Nicht angegeben',right-left);
+      ensureSpace(7+Math.max(1,labelLines.length)*4+contentLines.length*lineHeight);
+      pdf.setFont('helvetica','bold');pdf.setFontSize(9);pdf.setTextColor(150,120,28);
+      labelLines.forEach(line=>{pdf.text(line,left,y);y+=4.5;});
+      pdf.setFont('helvetica','normal');pdf.setFontSize(10);pdf.setTextColor(35,35,35);
+      contentLines.forEach(line=>{ensureSpace(lineHeight);pdf.text(line,left,y);y+=lineHeight;});
+      y+=4;
+    });
+    const pages=pdf.getNumberOfPages();
+    for(let page=1;page<=pages;page++){
+      pdf.setPage(page);pdf.setFont('helvetica','normal');pdf.setFontSize(8);pdf.setTextColor(120,120,120);
+      pdf.text(`${type.title} · ${status==='Entwurf'?'ENTWURF':'AUSFERTIGUNG'}`,left,286);
+      pdf.text(`Seite ${page} / ${pages}`,right,286,{align:'right'});
+    }
+    const slug=type.title.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'zfc-dokument';
+    pdf.save(`zfc-${slug}-${status==='Entwurf'?'entwurf':'ausfertigung'}-${today()}.pdf`);
+  }catch(error){
+    console.error('Quick document PDF generation failed',error);
+    showAccessNotice(`PDF konnte nicht erstellt werden: ${error.message||error}`);
+  }
+}
+function knowledgePreviewHtml({title,type,summary,content,keywords}){
+  return `<article class="database-kb-card kb-preview-card"><div class="kb-card-heading"><span class="tag">${esc(type)}</span><span class="kb-preview-label">VORSCHAU · NICHT VERÖFFENTLICHT</span></div><h2>${esc(title||'Titel des Eintrags')}</h2>${summary?`<p class="kb-summary">${esc(summary)}</p>`:''}${content?`<div class="kb-content">${nl2br(esc(content))}</div>`:'<p class="quick-document-placeholder">Der Inhalt erscheint hier nach der Eingabe.</p>'}<div class="kb-keywords">${(keywords||[]).map(word=>`<span>${esc(word)}</span>`).join('')}</div></article>`;
+}
+function invalidateKnowledgePreview(form){
+  if(!form) return;
+  form.dataset.previewSignature='';
+  const note=form.querySelector('[data-preview-note]');
+  if(note) note.textContent='Änderungen erkannt. Vorschau bitte aktualisieren, bevor du veröffentlichst.';
+}
+function previewDatabaseKBEntry(){
+  const form=document.querySelector('.database-kb-editor form'),node=document.getElementById('databaseKBPreview');
+  if(!form||!node) return;
+  const payload={
+    title:document.getElementById('kbTitle').value.trim(),type:document.getElementById('kbCategory').value,
+    summary:document.getElementById('kbSummary').value.trim(),content:document.getElementById('kbContent').value.trim(),
+    keywords:document.getElementById('kbKeywords').value.split('\n').map(item=>item.trim()).filter(Boolean)
+  };
+  node.innerHTML=knowledgePreviewHtml(payload);
+  form.dataset.previewSignature=JSON.stringify(payload);
+  const note=form.querySelector('[data-preview-note]');
+  if(note) note.textContent='Vorschau aktuell. Veröffentliche erst, nachdem du Inhalt und Format geprüft hast.';
+}
+function previewDocumentTemplateForKB(){
+  const form=document.querySelector('.management-card-grid form'),node=document.getElementById('documentTemplateKBPreview');
+  if(!form||!node) return;
+  const payload={
+    title:document.getElementById('templateTitle').value.trim(),
+    description:document.getElementById('templateDescription').value.trim(),
+    fields:document.getElementById('templateFields').value.split('\n').map(field=>field.trim()).filter(Boolean),
+    keywords:document.getElementById('templateKeywords').value.split('\n').map(item=>item.trim()).filter(Boolean)
+  };
+  node.innerHTML=knowledgePreviewHtml({title:payload.title,type:'Fertigformular',summary:payload.description,content:payload.fields.join('\n'),keywords:payload.keywords});
+  form.dataset.previewSignature=JSON.stringify(payload);
+  const note=form.querySelector('[data-preview-note]');
+  if(note) note.textContent='Vorschau aktuell. Veröffentliche erst, nachdem du das Formular geprüft hast.';
+}
 function pageDocumentTemplates(){
   const editing=DB.documentTemplates.find(item=>item.id===ROUTE.id)||null;
   const rows=DB.documentTemplates.slice().sort((a,b)=>String(a.title).localeCompare(String(b.title),'de')).map(item=>`<article class="management-list-item"><div><strong>${esc(item.title)}</strong><p>${esc(item.description||'')}</p><small>${esc(item.is_published?'VERÖFFENTLICHT':'ENTWURF')} · Tier ${(item.available_tiers||[]).map(Number).join(', ')} · ${(item.fields||[]).length} Felder · ${item.publish_to_kb?'auch in Database KB':''}</small></div><div class="actions"><button class="btn small" onclick="go('document-templates','${esc(item.id)}')">Bearbeiten</button><button class="btn small ${item.is_published?'':'primary'}" onclick="toggleDocumentTemplate('${esc(item.id)}',${!item.is_published})">${item.is_published?'Zurückziehen':'Veröffentlichen'}</button></div></article>`).join('');
   const selectedTiers=(editing?.available_tiers||[1,2,3]).map(Number);
-  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 Manager · Dokumente</div><h1>Dokumenterstellung</h1><p>Erstelle ausfüllbare Aktenformulare. Prozesskatalog und Database KB sind getrennte Veröffentlichungen; Vorlagen können unabhängig in Akten oder der KB sichtbar gemacht werden.</p></div><span class="tier-office-badge">TIER 3 MANAGER</span></div>
+  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 Manager · Dokumente</div><h1>Dokumenterstellung</h1><p>Erstelle ausfüllbare Aktenformulare. Prozesskatalog und Database KB sind getrennte Veröffentlichungen; Vorlagen können unabhängig in Akten oder der KB sichtbar gemacht werden.</p></div><div class="actions"><button class="btn gold" onclick="go('quick-documents')">Sofort-PDF erstellen</button><span class="tier-office-badge">TIER 3 MANAGER</span></div></div>
     <div class="management-card-grid"><section class="panel"><div class="eyebrow">Formularvorlage</div><h2>${editing?'Vorlage bearbeiten':'Neue Vorlage erstellen'}</h2><form onsubmit="saveDocumentTemplate(event)">
       <div class="field"><label for="templateTitle">Titel</label><input id="templateTitle" required maxlength="120" value="${esc(editing?.title||'')}"></div>
       <div class="field"><label for="templateDescription">Beschreibung</label><textarea id="templateDescription" rows="2" maxlength="1000">${esc(editing?.description||'')}</textarea></div>
@@ -1224,6 +1369,7 @@ function pageDocumentTemplates(){
       <fieldset class="process-kind-picker"><legend>Verfügbare Tier-Stufen</legend><div class="process-kind-options">${[1,2,3].map(tier=>`<label class="process-kind-option"><input type="checkbox" name="templateTier" value="${tier}" ${selectedTiers.includes(tier)?'checked':''}><span><strong>Tier ${tier}</strong><small>Vorlage in Akten dieser Stufe auswählbar</small></span></label>`).join('')}</div></fieldset>
       <label class="checkline"><input id="templatePublished" type="checkbox" ${editing?.is_published?'checked':''}> Nach dem Speichern veröffentlichen</label>
       <label class="checkline"><input id="templateKB" type="checkbox" ${editing?.publish_to_kb?'checked':''}> Vorlage zusätzlich in der Database KB veröffentlichen</label>
+      <button class="btn gold" type="button" onclick="previewDocumentTemplateForKB()">Database-KB-Vorschau aktualisieren</button><small data-preview-note>Prüfe die Darstellung, bevor du diese Vorlage in der Database KB veröffentlichst.</small><div id="documentTemplateKBPreview" class="kb-preview-area" aria-live="polite"></div>
       <div class="form-actions"><button class="btn" type="button" onclick="go('document-templates')">Neue Vorlage</button><button class="btn primary" type="submit">${editing?'Änderungen speichern':'Vorlage speichern'}</button></div>
     </form></section><section class="panel"><div class="eyebrow">Vorlagenbibliothek</div><h2>Formulare &amp; Dokumente</h2><div class="management-list">${rows||'<div class="empty">Noch keine eigenen Formularvorlagen erstellt.</div>'}</div></section></div>`;
 }
@@ -1240,6 +1386,10 @@ async function saveDocumentTemplate(event){
     keywords:document.getElementById('templateKeywords').value.split('\n').map(item=>item.trim()).filter(Boolean),
     publish_to_kb:document.getElementById('templateKB').checked,
     is_published:document.getElementById('templatePublished').checked,updated_at:new Date().toISOString()};
+  const previewPayload={title,description:payload.description,fields,keywords:payload.keywords};
+  if(payload.publish_to_kb&&document.querySelector('.management-card-grid form')?.dataset.previewSignature!==JSON.stringify(previewPayload)){
+    showAccessNotice('Bitte erstelle oder aktualisiere die Database-KB-Vorschau, bevor du die Vorlage dort veröffentlichst.'); return;
+  }
   const editing=DB.documentTemplates.find(item=>item.id===ROUTE.id);
   const result=editing
     ?await SUPABASE.client.from('zfc_document_templates').update(payload).eq('id',editing.id).select('*').single()
@@ -1253,6 +1403,11 @@ async function saveDocumentTemplate(event){
 }
 async function toggleDocumentTemplate(id,published){
   if(currentTier()<3||!SUPABASE.client) return;
+  const template=DB.documentTemplates.find(item=>item.id===id);
+  if(published&&template?.publish_to_kb){
+    showAccessNotice('Diese Vorlage wird auch in der Database KB veröffentlicht. Öffne sie zur Bearbeitung, aktualisiere die Vorschau und veröffentliche sie dort über das Formular.');
+    return;
+  }
   const result=await SUPABASE.client.from('zfc_document_templates').update({is_published:published,updated_at:new Date().toISOString()}).eq('id',id).select('*').single();
   if(result.error){ console.error('Document template publication update failed',result.error); showAccessNotice(`Veröffentlichungsstatus konnte nicht geändert werden: ${result.error.message}`); return; }
   const index=DB.documentTemplates.findIndex(item=>item.id===id);
@@ -1296,6 +1451,7 @@ function pageDatabaseKB(){
     <div class="field"><label for="kbContent">Richtlinie / Inhalt</label><textarea id="kbContent" required rows="8" maxlength="20000">${esc(editing?.content||'')}</textarea></div>
     <div class="field"><label for="kbKeywords">Stichwörter (ein Stichwort je Zeile)</label><textarea id="kbKeywords" rows="3" maxlength="2000">${esc((editing?.keywords||[]).join('\n'))}</textarea></div>
     <label class="checkline"><input id="kbPublished" type="checkbox" ${editing?.is_published?'checked':''}> In der Database KB für Mitarbeitende veröffentlichen</label>
+    <button class="btn gold" type="button" onclick="previewDatabaseKBEntry()">Vorschau aktualisieren</button><small data-preview-note>Prüfe die Darstellung, bevor du den Eintrag veröffentlichst.</small><div id="databaseKBPreview" class="kb-preview-area" aria-live="polite"></div>
     <div class="form-actions"><button class="btn" type="button" onclick="go('database-kb')">Neuer Eintrag</button><button class="btn primary" type="submit">${editing?'Änderungen speichern':'Eintrag speichern'}</button></div>
   </form><div class="management-list">${DB.databaseKBEntries.map(item=>`<article class="management-list-item"><div><strong>${esc(item.title)}</strong><p>${esc(item.summary||'')}</p><small>${esc(item.category)} · ${item.is_published?'VERÖFFENTLICHT':'ENTWURF'}</small></div><div class="actions"><button class="btn small" onclick="go('database-kb','${esc(item.id)}')">Bearbeiten</button><button class="btn small ${item.is_published?'':'primary'}" onclick="toggleDatabaseKBEntry('${esc(item.id)}',${!item.is_published})">${item.is_published?'Zurückziehen':'Veröffentlichen'}</button></div></article>`).join('')||'<div class="empty">Noch keine eigenen Richtlinien oder KB-Einträge vorhanden.</div>'}</div></section>`:'';
   return `<div class="pagehead"><div><div class="eyebrow">ZFC Racing · Wissensdatenbank</div><h1>Database <b>KB</b></h1><p>Veröffentlichte Richtlinien, Prozessbeschreibungen und fertige Formulare. Suche nach Begriffen oder Stichwörtern, um passende Inhalte zu finden.</p></div><div class="actions">${currentTier()>=3?'<button class="btn" onclick="go(\'process-management\')">Prozesse verwalten</button><button class="btn" onclick="go(\'document-templates\')">Formulare verwalten</button>':''}</div></div>
@@ -1312,6 +1468,10 @@ async function saveDatabaseKBEntry(event){
     is_published:document.getElementById('kbPublished').checked,updated_at:new Date().toISOString()
   };
   if(!payload.title||!payload.content){ showAccessNotice('Titel und Inhalt sind erforderlich.'); return; }
+  const previewPayload={title:payload.title,type:payload.category,summary:payload.summary,content:payload.content,keywords:payload.keywords};
+  if(payload.is_published&&document.querySelector('.database-kb-editor form')?.dataset.previewSignature!==JSON.stringify(previewPayload)){
+    showAccessNotice('Bitte erstelle oder aktualisiere die Vorschau, bevor du den KB-Eintrag veröffentlichst.'); return;
+  }
   const editing=DB.databaseKBEntries.find(item=>item.id===ROUTE.id);
   const result=editing
     ?await SUPABASE.client.from('zfc_database_kb_entries').update(payload).eq('id',editing.id).select('*').single()
@@ -1324,6 +1484,11 @@ async function saveDatabaseKBEntry(event){
 }
 async function toggleDatabaseKBEntry(id,published){
   if(currentTier()<3||!SUPABASE.client) return;
+  if(published){
+    showAccessNotice('Zum Veröffentlichen bitte den Eintrag bearbeiten, die aktuelle Vorschau prüfen und anschließend im Formular speichern.');
+    go('database-kb',id);
+    return;
+  }
   const result=await SUPABASE.client.from('zfc_database_kb_entries').update({is_published:published,updated_at:new Date().toISOString()}).eq('id',id).select('*').single();
   if(result.error){ console.error('Database KB publication update failed',result.error); showAccessNotice(`Veröffentlichungsstatus konnte nicht geändert werden: ${result.error.message}`); return; }
   const index=DB.databaseKBEntries.findIndex(item=>item.id===id);
@@ -1560,7 +1725,9 @@ const PAGE_TIERS={
   'process-reviews':3,
   'process-management':3,
   'document-templates':3,
+  'quick-documents':1,
   'case-review-center':3,
+  'vehicle-damage-claims':3,
   'database-kb':1,
   warningform:2,
   rulebook:2,
@@ -1783,10 +1950,12 @@ const NAV = [
   {id:'escalations-t3', label:'ESKALIERUNG T3', ic:'07b'},
   {id:'process-reviews', label:'Vorgangsprüfungen', ic:'P3'},
   {id:'case-review-center', label:'Application Center', ic:'AC'},
+  {id:'vehicle-damage-claims', label:'Schadenmeldungen', ic:'SD'},
   {id:'teams', label:'Teams', ic:'08'},
   {id:'transfers', label:'Transfers', ic:'09'},
   {id:'finance', label:'Finanzen', ic:'10'},
   {id:'processes', label:'Prozesse', ic:'11'},
+  {id:'quick-documents', label:'Sofort-Dokumente', ic:'PDF'},
   {id:'process-management', label:'Prozessmanagement', ic:'PM'},
   {id:'document-templates', label:'Dokumenterstellung', ic:'DT'},
   {id:'database-kb', label:'Database KB', ic:'KB'},
@@ -1839,6 +2008,7 @@ function render(){
   else if(ROUTE.page==='dashboard') main.innerHTML = pageDashboard();
   else if(ROUTE.page==='caseform') main.innerHTML = pageCaseForm(ROUTE.id? DB.cases.find(c=>c.id===ROUTE.id): null);
   else if(ROUTE.page==='document-create') main.innerHTML = pageDocumentCreate(ROUTE.id);
+  else if(ROUTE.page==='quick-documents') main.innerHTML = pageQuickDocuments();
   else if(ROUTE.page==='document-editor') main.innerHTML = pageDocumentEditor(ROUTE.id);
   else if(ROUTE.page==='warningform') main.innerHTML = pageWarningForm(ROUTE.id);
   else if(ROUTE.page==='cases') main.innerHTML = pageCaseList();
@@ -1862,6 +2032,7 @@ function render(){
   else if(ROUTE.page==='document-templates') main.innerHTML = pageDocumentTemplates();
   else if(ROUTE.page==='database-kb') main.innerHTML = pageDatabaseKB();
   else if(ROUTE.page==='case-review-center') main.innerHTML = pageCaseReviewCenter();
+  else if(ROUTE.page==='vehicle-damage-claims') main.innerHTML = pageVehicleDamageClaims(ROUTE.id);
   else if(ROUTE.page==='processes') main.innerHTML = pageProcessCatalog();
   else if(ROUTE.page==='manage') main.innerHTML = pageManage();
   else if(ROUTE.page==='hr') main.innerHTML = pageHR(ROUTE.id);
@@ -1876,6 +2047,16 @@ function render(){
   if(ROUTE.page==='document-create'){
     const selector=document.getElementById('documentTypeSelect');
     if(selector) selector.addEventListener('change',()=>showDocumentTypeInfo(ROUTE.id));
+  }
+  if(ROUTE.page==='quick-documents'){
+    document.getElementById('quickDocumentType')?.addEventListener('change',renderQuickDocumentFields);
+    document.getElementById('quickDocumentFields')?.addEventListener('input',renderQuickDocumentPreview);
+    document.getElementById('quickDocumentStatus')?.addEventListener('change',renderQuickDocumentPreview);
+    renderQuickDocumentPreview();
+  }
+  if(ROUTE.page==='database-kb'||ROUTE.page==='document-templates'){
+    const form=document.querySelector(ROUTE.page==='database-kb'?'.database-kb-editor form':'.management-card-grid form');
+    form?.querySelectorAll('input,textarea,select').forEach(input=>input.addEventListener('input',()=>invalidateKnowledgePreview(form)));
   }
   if(ROUTE.page==='document-editor'){
     document.querySelectorAll('[data-document-field],#docAddendum').forEach(input=>input.addEventListener('input',()=>scheduleDocumentAutosave(ROUTE.id)));
@@ -2545,6 +2726,7 @@ function pageCaseForm(existing){
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:26px;border-top:1px solid var(--line);padding-top:20px;">
         <button class="btn primary" onclick="saveCase('${c.id||''}', false)">${isNew?'Akte anlegen':'Akte speichern'}</button>
         <button class="btn" onclick="saveCase('${c.id||''}', true)">Speichern &amp; schließen</button>
+        ${isNew&&currentTier()<3?`<button class="btn gold" onclick="saveNewCaseAndSubmit('review')">Speichern &amp; zur Prüfung einsenden</button><button class="btn gold" onclick="saveNewCaseAndSubmit('signature')">Speichern &amp; zur Unterschrift einsenden</button>`:''}
         ${!isNew? `<button class="btn gold" ${caseBundleAllowed(c)?'':'disabled title="Erst nach Freigabe verfügbar"'} onclick="downloadCaseBundle('${c.id}')">${caseBundleAllowed(c)?'Gesamte Akte als PDF erstellen':'Gesamtakte nach Freigabe verfügbar'}</button>${!c.processCode&&currentTier()>=2?`<button class="btn gold" onclick="go('warningform','${c.id}')">Verwarnung setzen</button>`:''}${!c.processCode?`<button class="btn gold" onclick="openTier3EscalationDialog('${c.id}')">Fall weiterleiten</button>`:''}<button class="btn" onclick="sendCaseDiscordNotification('${c.id}')">An Discord senden</button>` : ''}
         ${!isNew&&currentTier()>=3? `<button class="btn danger" onclick="deleteCase('${c.id}')">Akte / Vorgang endgültig löschen</button>` : ''}
       </div>
@@ -3647,6 +3829,7 @@ async function saveCase(id, closeAfter){
   await persist.cases();
   showSaveToast(isNew?'Akte angelegt und gespeichert.':'Akte gespeichert.');
   if(closeAfter) go('cases'); else go('caseform', c.id);
+  return c.id;
 }
 
 async function listCaseDocumentFiles(folder){
@@ -3937,6 +4120,289 @@ async function actOnCaseSubmission(submissionId,action){
   if(index>=0) DB.caseSubmissions[index]=result.data; else DB.caseSubmissions.push(result.data);
   showAccessNotice(`Aktenübergabe aktualisiert: ${actionLabel}.`);
   render();
+}
+
+const DAMAGE_CLAIM_STATUSES={
+  draft:'Entwurf',review:'In Prüfung',evidence_requested:'Nachweise angefordert',
+  approved:'Anerkannt',rejected:'Abgelehnt',assigned:'Weitergeleitet / Kosten zugewiesen',closed:'Abgeschlossen'
+};
+function damageClaimStatusLabel(status){ return DAMAGE_CLAIM_STATUSES[status]||status||'Unbekannt'; }
+function loadVehicleDamageClaims(){
+  if(currentTier()<3||DAMAGE_CLAIMS.loading||DAMAGE_CLAIMS.loaded) return;
+  if(!SUPABASE.client){ DAMAGE_CLAIMS.error='Sichere Supabase-Verbindung nicht verfügbar.'; return; }
+  DAMAGE_CLAIMS.loading=true;
+  DAMAGE_CLAIMS.error='';
+  SUPABASE.client.from('zfc_vehicle_damage_claims').select('*').order('updated_at',{ascending:false})
+    .then(result=>{
+      if(result.error) throw result.error;
+      DB.vehicleDamageClaims=result.data||[];
+      DAMAGE_CLAIMS.loaded=true;
+    })
+    .catch(error=>{
+      DAMAGE_CLAIMS.error=`Schadenakten konnten nicht geladen werden: ${error.message||error}. Bitte die Datenbankmigration zfc_vehicle_damage_claims ausführen und die Berechtigungen prüfen.`;
+      console.error('Vehicle damage claims load failed',error);
+    })
+    .finally(()=>{
+      DAMAGE_CLAIMS.loading=false;
+      if(ROUTE.page==='vehicle-damage-claims') render();
+    });
+}
+function damageClaimTeamName(teamId){ return teamById(teamId)?.name||'—'; }
+function damageClaimMoney(amount,currency='EUR'){
+  const parsed=Number(amount||0);
+  return Number.isFinite(parsed)?parsed.toLocaleString('de-DE',{style:'currency',currency}):'—';
+}
+function damageClaimPaymentSummary(claim){
+  const details=claim?.details||{}, currency=details.currency||'EUR';
+  const amount=details.invoice_amount||details.estimate_amount||0;
+  if(details.insurance_covered) return `ZFC Care Insurance · Kostenübernahme ${damageClaimMoney(details.insurer_amount||amount,currency)} · Teamanteil ${damageClaimMoney(0,currency)}`;
+  if(details.payment_responsibility==='causing_team') return `Verursachendes Team: ${damageClaimTeamName(details.causing_team_id)} · ${damageClaimMoney(amount,currency)}`;
+  if(details.payment_responsibility==='affected_team') return `Geschädigtes / eigenes Team: ${damageClaimTeamName(details.affected_team_id)} · ${damageClaimMoney(amount,currency)}`;
+  return 'Kostenträger noch nicht festgelegt';
+}
+function damageClaimHistoryEntry(action,reason){
+  return {id:uid(),action,reason,actorId:AUTH.profile?.id||AUTH.session?.user?.id||'',
+    actorName:AUTH.profile?.display_name||AUTH.profile?.email||'Tier 3',actorTier:currentTier(),ts:new Date().toISOString()};
+}
+function pageVehicleDamageClaims(id){
+  if(currentTier()<3) return '<div class="panel"><h2>Zugriff nicht freigegeben</h2><p>Schadenmeldungen sind vertraulich und nur für Tier 3 und Tier-3-Manager freigegeben.</p></div>';
+  if(!DAMAGE_CLAIMS.loaded&&!DAMAGE_CLAIMS.loading&&!DAMAGE_CLAIMS.error) loadVehicleDamageClaims();
+  if(DAMAGE_CLAIMS.loading) return '<div class="pagehead"><div><div class="eyebrow">Tier 3 · ZFC Care Insurance</div><h1>Fahrzeugschäden</h1></div></div><div class="panel">Schadenakten werden geladen …</div>';
+  if(DAMAGE_CLAIMS.error) return `<div class="pagehead"><div><div class="eyebrow">Tier 3 · ZFC Care Insurance</div><h1>Fahrzeugschäden</h1></div></div><div class="panel"><div class="case-document-error" role="alert">${esc(DAMAGE_CLAIMS.error)}</div><button class="btn primary" onclick="retryVehicleDamageClaims()">Erneut laden</button></div>`;
+  if(id==='new') return pageVehicleDamageClaimForm(null);
+  if(id){
+    const claim=DB.vehicleDamageClaims.find(item=>item.id===id);
+    return claim?pageVehicleDamageClaimForm(claim):`<div class="panel"><h2>Schadenakte nicht gefunden</h2><button class="btn" onclick="go('vehicle-damage-claims')">Zur Übersicht</button></div>`;
+  }
+  const claims=DB.vehicleDamageClaims.slice().sort((a,b)=>new Date(b.updated_at||0)-new Date(a.updated_at||0));
+  const rows=claims.map(claim=>{
+    const details=claim.details||{};
+    return `<tr class="rowlink" onclick="go('vehicle-damage-claims','${escAttr(claim.id)}')"><td class="pts">${esc(claim.claim_number||'—')}</td><td>${esc(details.event||details.location||'—')}<small>${esc(details.incident_date||'')}</small></td><td>${esc(damageClaimTeamName(details.causing_team_id))}</td><td>${esc(details.vehicle_number||details.vehicle_model||'—')}</td><td><span class="tag ${claim.status==='approved'||claim.status==='closed'?'decided':claim.status==='rejected'?'open':'invest'}">${esc(damageClaimStatusLabel(claim.status))}</span></td><td>${esc(damageClaimPaymentSummary(claim))}</td></tr>`;
+  }).join('');
+  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 · Versicherung &amp; Schadensersatz</div><h1>Fahrzeug-<b>Schadenmeldungen</b></h1><p>Schaden aufnehmen, Belege und Rechnungen nachhalten, Haftung zuweisen oder die ZFC Care Insurance einschalten.</p></div><div class="actions"><button class="btn" onclick="retryVehicleDamageClaims()">Neu laden</button><button class="btn primary" onclick="go('vehicle-damage-claims','new')">+ Schadenmeldung erstellen</button></div></div>
+    ${damageClaimWorkflowGuide()}
+    <section class="panel damage-claims-list"><div class="damage-section-heading"><div><span class="eyebrow">Zentrale Schadenakten</span><h2>Alle Meldungen</h2></div><span class="tag">${claims.length} Akten</span></div><div class="table-scroll"><table><thead><tr><th>Aktennummer</th><th>Vorfall</th><th>Verursachendes Team</th><th>Fahrzeug</th><th>Status</th><th>Kostenträger</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">Noch keine Schadenmeldungen erfasst.</div></td></tr>'}</tbody></table></div><p class="footer-note">Diese Schadenakten führen keine Buchung in den Team-Finanzen aus. Die Zuordnung wird für die externe Abrechnung dokumentiert.</p></section>`;
+}
+function damageClaimWorkflowGuide(){
+  const steps=[
+    ['01 · Meldung aufnehmen','Tier 3 legt eine Schadenakte mit Vorfall, Fahrzeug, Teams, Beschreibung und erster Kostenschätzung an. Danach wird sie gespeichert.'],
+    ['02 · Nachweise sichern','Beweisreferenzen, Werkstattangaben, Kostenvoranschlag und später Rechnung/Einzelpositionen ergänzen. Fehlende Unterlagen können angefordert werden.'],
+    ['03 · Prüfen & entscheiden','Zur Prüfung weiterleiten, Nachweise anfordern, begründet anerkennen oder ablehnen. Jede Aktion landet mit Bearbeiter, Tier, Zeit und Begründung im Verlauf.'],
+    ['04 · Kostenträger festlegen','Kosten dem verursachenden oder geschädigten/eigenen Team zuweisen oder per ZFC-Care-Schaltfläche als versichert markieren. Versicherungsschutz setzt den Teamanteil auf 0.'],
+    ['05 · Abrechnung abschließen','Gesamte Schadenakte als PDF herunterladen. Falls Rechnungsdaten vorliegen, enthält dasselbe PDF zusätzlich eine Abrechnungsseite mit Betrag, Positionen, Kostenträger und Versicherungsentscheidung.'],
+    ['06 · Extern abrechnen','PDF und Belege an das zuständige Team bzw. die Liga weitergeben und Zahlung außerhalb dieses Systems buchen. Hier werden keine Teamkonten belastet.']
+  ];
+  return `<section class="panel damage-workflow-guide"><div class="damage-section-heading"><div><span class="eyebrow">Arbeitsanleitung</span><h2>Vom Vorfall zur nachvollziehbaren Abrechnung</h2></div><span class="tag">Tier 3</span></div><div class="damage-workflow-steps">${steps.map(([title,text])=>`<article><b>${title}</b><span>${text}</span></article>`).join('')}</div></section>`;
+}
+function pageVehicleDamageClaimForm(claim){
+  const details=claim?.details||{}, isNew=!claim, locked=claim?.status==='closed';
+  const textField=(key,label,placeholder='',type='text')=>`<div class="field"><label for="damage_${key}">${label}</label><input id="damage_${key}" type="${type}" value="${escAttr(details[key]||'')}" placeholder="${escAttr(placeholder)}" ${locked?'disabled':''}></div>`;
+  const areaField=(key,label,placeholder='',rows=3)=>`<div class="field"><label for="damage_${key}">${label}</label><textarea id="damage_${key}" rows="${rows}" placeholder="${escAttr(placeholder)}" ${locked?'disabled':''}>${esc(details[key]||'')}</textarea></div>`;
+  const teamField=(key,label)=>`<div class="field"><label for="damage_${key}">${label}</label><select id="damage_${key}" ${locked?'disabled':''}>${teamOptions(details[key]||'',true)}</select></div>`;
+  const currencyOptions=['EUR','CHF','USD','GBP'].map(currency=>`<option value="${currency}" ${(details.currency||'EUR')===currency?'selected':''}>${currency}</option>`).join('');
+  const history=Array.isArray(claim?.history)?claim.history:[];
+  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 · Schadenakte ${esc(claim?.claim_number||'Neue Meldung')}</div><h1>${isNew?'Neue Fahrzeug-':'Fahrzeug-'}<b>Schadenmeldung</b></h1></div><div class="actions"><button class="btn" onclick="go('vehicle-damage-claims')">← Schadenakten</button>${claim?`<button class="btn gold" onclick="downloadVehicleDamageClaimPdf('${escAttr(claim.id)}')">Akte + Abrechnung als PDF</button>`:''}</div></div>
+    <section class="panel damage-claim-form"><div class="damage-section-heading"><div><span class="eyebrow">Schadenbericht</span><h2>Vorfall &amp; Beteiligte</h2></div><span class="tag ${claim?.status==='approved'||claim?.status==='closed'?'decided':'invest'}">${esc(damageClaimStatusLabel(claim?.status||'draft'))}</span></div>
+      <div class="grid cols-3">${textField('incident_date','Datum des Vorfalls','','date')}${textField('event','Event / Grand Prix','z. B. GP Monaco')}${textField('session','Session','Rennen / Qualifying')}${textField('location','Strecke / Ort','Kurve, Boxengasse, Bereich')}${textField('time_or_lap','Zeitpunkt / Runde','z. B. Runde 24, 18:42')}${textField('reporter_name','Meldung aufgenommen von','Name')}</div>
+      <div class="sectiontitle">Fahrzeug und Teams</div><div class="grid cols-3">${textField('vehicle_number','Fahrzeugnummer','Startnummer / Kennung')}${textField('vehicle_model','Fahrzeug / Modell','Fahrzeugtyp')}${textField('vehicle_owner','Fahrzeugeigentümer / Team','Team oder Liga')}${textField('driver_name','Fahrer / Beteiligte','Name')}${teamField('causing_team_id','Mutmaßlich verursachendes Team')}${teamField('affected_team_id','Geschädigtes / eigenes Team')}${teamField('assigned_team_id','Zugewiesenes Schadenersatz-Team')}</div>
+      <div class="sectiontitle">Schadensbild und Nachweise</div>${areaField('circumstances','Sachverhalt / Ablauf','Was ist wann und wie passiert?',4)}${areaField('damage_description','Beschädigungen und Folgen','Betroffene Teile, Ausfallzeit, Auswirkungen',3)}${areaField('impact_on_event','Auswirkung auf Event / Betrieb','Ausfall, Reparaturbedarf oder Folgeschaden',2)}${areaField('evidence','Nachweise / Belegreferenzen','Je Zeile eine Beschreibung plus URL, Dateiablage-ID oder andere eindeutige Referenz.',3)}
+      <div class="sectiontitle">Kostenvoranschlag und Rechnung</div><div class="grid cols-3">${textField('repair_shop','Werkstatt / Anbieter','Name')}${textField('estimate_amount','Kostenvoranschlag','','number')}${`<div class="field"><label for="damage_currency">Währung</label><select id="damage_currency" ${locked?'disabled':''}>${currencyOptions}</select></div>`}${textField('invoice_number','Rechnungsnummer','falls vorhanden')}${textField('invoice_date','Rechnungsdatum','','date')}${textField('invoice_amount','Rechnungsbetrag','','number')}${textField('payment_due','Zahlungsziel / Frist','','date')}</div>${areaField('invoice_items','Rechnungspositionen','Je Zeile Position, Menge und Betrag aufführen.',3)}
+      <div class="sectiontitle">Versicherung &amp; Entscheidung</div><div class="grid cols-2">${textField('insurer_reference','ZFC-Care-Vorgangsnummer / Referenz','falls vorhanden')}${textField('insurer_amount','Von ZFC Care übernommener Betrag','','number')}</div>${areaField('decision_reason','Prüf- / Entscheidungsbegründung','Begründung und offene Punkte',3)}
+      ${claim?`<div class="damage-payment-summary"><strong>Aktuelle Kostenzuordnung</strong><span>${esc(damageClaimPaymentSummary(claim))}</span><small>Nur Dokumentation für die externe Abrechnung; es wird keine Team-Finanzbuchung erzeugt.</small></div>`:''}
+      <div class="actions damage-form-actions">${locked?'<span class="tag decided">Abgeschlossen · schreibgeschützt</span>':`<button class="btn primary" onclick="saveVehicleDamageClaim('${escAttr(claim?.id||'')}')">${isNew?'Schadenakte speichern':'Änderungen speichern'}</button>`}${claim?`<button class="btn gold" onclick="downloadVehicleDamageClaimPdf('${escAttr(claim.id)}')">Gesamtdokument als PDF</button>`:''}</div>
+    </section>
+    ${claim&&!locked?damageClaimActions(claim):''}
+    ${claim?`<section class="panel"><div class="damage-section-heading"><div><span class="eyebrow">Audit Trail</span><h2>Bearbeitungsverlauf</h2></div><span class="tag">${history.length} Schritte</span></div><div class="damage-history">${history.slice().reverse().map(item=>`<article><b>${esc(item.action||'Bearbeitung')}</b><span>${fmtDateTime(item.ts)} · ${esc(item.actorName||'—')} · Tier ${esc(item.actorTier||'—')}</span><p>${esc(item.reason||'—')}</p></article>`).join('')||'<div class="empty">Noch keine Bearbeitungsschritte.</div>'}</div></section>`:''}`;
+}
+function damageClaimActions(claim){
+  const status=claim.status, actions=[];
+  if(['draft','evidence_requested'].includes(status)) actions.push(['submit_review','Zur Prüfung geben','primary']);
+  if(status==='review') actions.push(['request_evidence','Nachweise anfordern','']);
+  if(['review','evidence_requested'].includes(status)) actions.push(['approve','Schaden anerkennen','primary'],['reject','Schaden ablehnen','danger']);
+  if(['review','evidence_requested','approved','assigned'].includes(status)) actions.push(['insure','ZFC Care Insurance übernimmt','insurance']);
+  if(status==='rejected') actions.push(['reopen','Prüfung wieder aufnehmen','']);
+  if(['approved','assigned'].includes(status)) actions.push(['assign','An Schadenersatz-Team zuweisen','gold'],['charge_causing','Kosten dem verursachenden Team zuweisen',''],['charge_own','Kosten dem eigenen Team zuweisen','']);
+  if(['approved','assigned','rejected'].includes(status)) actions.push(['close','Vorgang abschließen','']);
+  if(!actions.length) return '';
+  return `<section class="panel damage-action-panel"><div class="damage-section-heading"><div><span class="eyebrow">Nächster Bearbeitungsschritt</span><h2>Entscheidung dokumentieren</h2></div></div><p>Vor der Kosten- oder Versicherungsentscheidung bitte die Aktenangaben speichern. Jede Aktion verlangt einen Begründungsvermerk und wird im Verlauf protokolliert.</p><div class="actions">${actions.map(([action,label,style])=>`<button class="btn ${style||''}" onclick="actOnVehicleDamageClaim('${escAttr(claim.id)}','${action}')">${label}</button>`).join('')}</div></section>`;
+}
+function readVehicleDamageClaimDetails(){
+  const keys=['incident_date','event','session','location','time_or_lap','reporter_name','vehicle_number','vehicle_model','vehicle_owner','driver_name','causing_team_id','affected_team_id','assigned_team_id','circumstances','damage_description','impact_on_event','evidence','repair_shop','estimate_amount','invoice_number','invoice_date','invoice_amount','payment_due','invoice_items','insurer_reference','insurer_amount','decision_reason'];
+  const details={};
+  keys.forEach(key=>details[key]=document.getElementById(`damage_${key}`)?.value.trim()||'');
+  details.currency=document.getElementById('damage_currency')?.value||'EUR';
+  return details;
+}
+async function saveVehicleDamageClaim(id=''){
+  if(currentTier()<3||!SUPABASE.client){ showAccessNotice('Schadenakten können nur durch Tier 3 mit aktiver Supabase-Verbindung gespeichert werden.'); return; }
+  if(id&&DB.vehicleDamageClaims.find(item=>item.id===id)?.status==='closed'){ showAccessNotice('Abgeschlossene Schadenakten sind schreibgeschützt.'); return; }
+  const details=readVehicleDamageClaimDetails();
+  if(!details.incident_date||!details.event||!details.vehicle_number||!details.causing_team_id||!details.affected_team_id||!details.circumstances||!details.damage_description){
+    showAccessNotice('Bitte Datum, Event, Fahrzeugnummer, verursachendes und geschädigtes Team sowie Sachverhalt und Schaden ausfüllen.');
+    return;
+  }
+  const existing=id?DB.vehicleDamageClaims.find(item=>item.id===id):null;
+  if(id&&!existing){ showAccessNotice('Diese Schadenakte ist nicht mehr verfügbar.'); return; }
+  const history=[...(existing?.history||[]),damageClaimHistoryEntry(existing?'Aktenangaben aktualisiert':'Schadenmeldung erstellt',existing?'Formulardaten und Belegangaben gespeichert.':'Schadenmeldung als Entwurf angelegt.')];
+  const payload={
+    id:existing?.id||uid(),
+    claim_number:existing?.claim_number||`ZFC-SCH-${new Date().getFullYear()}-${uid().slice(0,8).toUpperCase()}`,
+    status:existing?.status||'draft',details,history,updated_at:new Date().toISOString()
+  };
+  const query=existing
+    ?SUPABASE.client.from('zfc_vehicle_damage_claims').update(payload).eq('id',existing.id).eq('updated_at',existing.updated_at).select('*').single()
+    :SUPABASE.client.from('zfc_vehicle_damage_claims').insert(payload).select('*').single();
+  const result=await query;
+  if(result.error){
+    console.error('Vehicle damage claim save failed',result.error);
+    showAccessNotice(`Schadenakte konnte nicht gespeichert werden: ${result.error.message}`);
+    return;
+  }
+  const index=DB.vehicleDamageClaims.findIndex(item=>item.id===result.data.id);
+  if(index<0) DB.vehicleDamageClaims.unshift(result.data); else DB.vehicleDamageClaims[index]=result.data;
+  showAccessNotice('Schadenakte wurde sicher gespeichert.');
+  go('vehicle-damage-claims',result.data.id);
+}
+async function actOnVehicleDamageClaim(id,action){
+  if(currentTier()<3||!SUPABASE.client){ showAccessNotice('Nur Tier 3 kann Schadenakten bearbeiten.'); return; }
+  const claim=DB.vehicleDamageClaims.find(item=>item.id===id);
+  if(!claim||claim.status==='closed'){ showAccessNotice('Diese Schadenakte ist nicht mehr bearbeitbar.'); return; }
+  const transitions={
+    submit_review:{from:['draft','evidence_requested'],to:'review',label:'Zur Prüfung gegeben'},
+    request_evidence:{from:['review'],to:'evidence_requested',label:'Nachweise angefordert'},
+    approve:{from:['review','evidence_requested'],to:'approved',label:'Schaden anerkannt'},
+    reject:{from:['review','evidence_requested'],to:'rejected',label:'Schaden abgelehnt'},
+    reopen:{from:['rejected'],to:'review',label:'Prüfung wieder aufgenommen'},
+    assign:{from:['approved','assigned'],to:'assigned',label:'An Schadenersatz-Team zugewiesen'},
+    insure:{from:['review','evidence_requested','approved','assigned'],to:'approved',label:'ZFC Care Insurance übernimmt die Kosten'},
+    charge_causing:{from:['approved','assigned'],to:'assigned',label:'Kosten dem verursachenden Team zugewiesen'},
+    charge_own:{from:['approved','assigned'],to:'assigned',label:'Kosten dem geschädigten / eigenen Team zugewiesen'},
+    close:{from:['approved','assigned','rejected'],to:'closed',label:'Schadenakte abgeschlossen'}
+  };
+  const transition=transitions[action];
+  if(!transition||!transition.from.includes(claim.status)){ showAccessNotice('Dieser Bearbeitungsschritt ist für den aktuellen Status nicht vorgesehen.'); return; }
+  const details={...(claim.details||{})};
+  if(action==='assign'&&!details.assigned_team_id){ showAccessNotice('Bitte zuerst das zugewiesene Schadenersatz-Team auswählen und die Akte speichern.'); return; }
+  if(['charge_causing','charge_own'].includes(action)&&!details[action==='charge_causing'?'causing_team_id':'affected_team_id']){
+    showAccessNotice('Für diese Kostenzuordnung fehlt das betroffene Team.'); return;
+  }
+  const promptText=action==='insure'?'Begründung / Versicherungsreferenz für die Kostenübernahme:':
+    action==='reject'?'Begründung für die Ablehnung:':
+    action==='request_evidence'?'Welche Nachweise fehlen noch?':
+    action==='assign'?'Arbeitsauftrag an das Schadenersatz-Team:':'Begründung / Bearbeitungsvermerk:';
+  const reason=window.prompt(promptText,'')?.trim()||'';
+  if(!reason){ showAccessNotice('Bitte einen nachvollziehbaren Bearbeitungsvermerk eintragen.'); return; }
+  if(action==='insure'){
+    details.insurance_covered=true;
+    details.payment_responsibility='insurance';
+    details.insurer_amount=details.insurer_amount||details.invoice_amount||details.repair_estimate||details.estimate_amount||'';
+    details.decision_reason=[details.decision_reason,reason].filter(Boolean).join('\n');
+  }
+  if(action==='charge_causing'){
+    details.insurance_covered=false;
+    details.insurer_amount='';
+    details.payment_responsibility='causing_team';
+  }
+  if(action==='charge_own'){
+    details.insurance_covered=false;
+    details.insurer_amount='';
+    details.payment_responsibility='affected_team';
+  }
+  if(action==='assign') details.assigned_team_name=damageClaimTeamName(details.assigned_team_id);
+  if(action==='reject'||action==='approve') details.decision_reason=[details.decision_reason,reason].filter(Boolean).join('\n');
+  const now=new Date().toISOString();
+  const history=[...(claim.history||[]),damageClaimHistoryEntry(transition.label,reason)];
+  const result=await SUPABASE.client.from('zfc_vehicle_damage_claims')
+    .update({status:transition.to,details,history,updated_at:now})
+    .eq('id',claim.id).eq('updated_at',claim.updated_at).select('*').single();
+  if(result.error){
+    console.error('Vehicle damage claim workflow update failed',result.error);
+    showAccessNotice(`Bearbeitungsschritt konnte nicht gespeichert werden: ${result.error.message}`);
+    return;
+  }
+  const index=DB.vehicleDamageClaims.findIndex(item=>item.id===claim.id);
+  DB.vehicleDamageClaims[index]=result.data;
+  showAccessNotice(`Schadenakte aktualisiert: ${transition.label}.`);
+  render();
+}
+function retryVehicleDamageClaims(){
+  DAMAGE_CLAIMS.loaded=false; DAMAGE_CLAIMS.error='';
+  if(ROUTE.page==='vehicle-damage-claims') render();
+}
+function downloadVehicleDamageClaimPdf(id){
+  if(currentTier()<3){ showAccessNotice('Der Download dieser vertraulichen Schadenakte ist Tier 3 vorbehalten.'); return; }
+  const claim=DB.vehicleDamageClaims.find(item=>item.id===id);
+  if(!claim){ showAccessNotice('Schadenakte nicht gefunden.'); return; }
+  if(!window.jspdf?.jsPDF){ showAccessNotice('PDF-Engine nicht verfügbar. Bitte Seite neu laden.'); return; }
+  const pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+  const left=18,right=192,bottom=272;
+  let y=28;
+  const header=()=>{
+    pdf.setFont('helvetica','bold');pdf.setFontSize(8);pdf.setTextColor(200,16,46);
+    pdf.text('ZFC RACING · STEWARDS OFFICE',left,16);
+    pdf.setFont('helvetica','normal');pdf.setTextColor(100,100,100);
+    pdf.text(`SCHADENAKTE · ${claim.claim_number||claim.id}`,right,16,{align:'right'});
+    pdf.setDrawColor(218,218,218);pdf.line(left,20,right,20);
+  };
+  header();
+  const section=title=>{
+    if(y>bottom-14){pdf.addPage();header();y=28;}
+    pdf.setFont('helvetica','bold');pdf.setFontSize(11);pdf.setTextColor(163,131,27);
+    pdf.text(title,left,y);y+=7;
+  };
+  const field=(label,value)=>{
+    const text=String(value||'—');
+    pdf.setFont('helvetica','bold');pdf.setFontSize(8.5);pdf.setTextColor(65,65,65);
+    const labels=pdf.splitTextToSize(`${label}:`,48);
+    pdf.setFont('helvetica','normal');pdf.setFontSize(9);pdf.setTextColor(30,30,30);
+    const values=pdf.splitTextToSize(text,126);
+    const lines=Math.max(labels.length,values.length);
+    if(y+lines*4.4>bottom){pdf.addPage();header();y=28;}
+    for(let i=0;i<lines;i++){
+      pdf.setFont('helvetica','bold');pdf.setFontSize(8.5);pdf.setTextColor(65,65,65);
+      if(labels[i]) pdf.text(labels[i],left,y);
+      pdf.setFont('helvetica','normal');pdf.setFontSize(9);pdf.setTextColor(30,30,30);
+      if(values[i]) pdf.text(values[i],left+49,y);
+      y+=4.4;
+    }
+    y+=1.2;
+  };
+  const details=claim.details||{};
+  pdf.setFont('helvetica','bold');pdf.setFontSize(19);pdf.setTextColor(25,25,25);
+  pdf.text('Schadenmeldung & Versicherungsakte',left,y);y+=9;
+  pdf.setFont('helvetica','normal');pdf.setFontSize(9);pdf.setTextColor(80,80,80);
+  pdf.text(`Status: ${damageClaimStatusLabel(claim.status)} · Erstellt: ${fmtDateTime(claim.created_at)} · Aktualisiert: ${fmtDateTime(claim.updated_at)}`,left,y);y+=9;
+  section('Vorfall & Beteiligte');
+  const reportFields=[
+    ['Datum',details.incident_date],['Event / Grand Prix',details.event],['Session',details.session],['Strecke / Ort',details.location],
+    ['Zeitpunkt / Runde',details.time_or_lap],['Meldung aufgenommen von',details.reporter_name],['Fahrzeugnummer',details.vehicle_number],
+    ['Fahrzeug / Modell',details.vehicle_model],['Fahrzeugeigentümer',details.vehicle_owner],['Fahrer / Beteiligte',details.driver_name],
+    ['Verursachendes Team',damageClaimTeamName(details.causing_team_id)],['Geschädigtes / eigenes Team',damageClaimTeamName(details.affected_team_id)],
+    ['Zugewiesenes Schadenersatz-Team',damageClaimTeamName(details.assigned_team_id)],['Sachverhalt',details.circumstances],
+    ['Beschädigungen und Folgen',details.damage_description],['Auswirkung auf Event / Betrieb',details.impact_on_event],['Nachweise / Belegreferenzen',details.evidence]
+  ];
+  reportFields.forEach(([label,value])=>field(label,value));
+  section('Kostenvoranschlag, Rechnung & Versicherung');
+  [
+    ['Werkstatt / Anbieter',details.repair_shop],['Kostenvoranschlag',details.estimate_amount?damageClaimMoney(details.estimate_amount,details.currency):''],
+    ['Rechnungsnummer',details.invoice_number],['Rechnungsdatum',details.invoice_date],
+    ['Rechnungsbetrag',details.invoice_amount?damageClaimMoney(details.invoice_amount,details.currency):''],
+    ['Zahlungsziel',details.payment_due],['Rechnungspositionen',details.invoice_items],['ZFC-Care-Referenz',details.insurer_reference],
+    ['Versicherungsübernahme',details.insurance_covered?`Ja · ${damageClaimMoney(details.insurer_amount||details.invoice_amount||details.estimate_amount,details.currency)}`:'Nein / nicht festgelegt'],
+    ['Kostenträger',damageClaimPaymentSummary(claim)],['Prüf- / Entscheidungsbegründung',details.decision_reason],
+    ['Externer Finanzhinweis','Diese Akte veranlasst keine Buchung. Team- oder Ligazahlungen werden außerhalb des ZFC Stewards Office abgewickelt.']
+  ].forEach(([label,value])=>field(label,value));
+  if(Array.isArray(claim.history)&&claim.history.length){
+    section('Bearbeitungs- und Entscheidungsverlauf');
+    claim.history.forEach(item=>field(`${fmtDateTime(item.ts)} · ${item.action||'Aktion'} · ${item.actorName||'—'} (Tier ${item.actorTier||'—'})`,item.reason));
+  }
+  const pages=pdf.getNumberOfPages();
+  for(let page=1;page<=pages;page++){
+    pdf.setPage(page);pdf.setFont('helvetica','normal');pdf.setFontSize(8);pdf.setTextColor(120,120,120);
+    pdf.text(`${claim.claim_number||claim.id} · vertrauliche Schadenakte`,left,286);
+    pdf.text(`Seite ${page} / ${pages}`,right,286,{align:'right'});
+  }
+  pdf.save(`${claim.claim_number||'ZFC-Schadenakte'}-akte-abrechnung.pdf`);
 }
 
 async function requestCaseProcess(event,caseId){
