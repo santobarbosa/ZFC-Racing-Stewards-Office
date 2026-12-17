@@ -14,7 +14,16 @@ let TIER_CHAT = { messages:[], loading:false, sending:false, error:'', connected
 const CASE_DOCUMENTS = { loading:new Set(), loaded:new Set(), errorByCase:new Map(), saving:false };
 const CASE_FINANCIAL = { loading:new Set(), loaded:new Set(), records:new Map(), errors:new Map() };
 const CASE_REVIEW = { profilesLoading:false, profilesLoaded:false, profilesError:'' };
-const DAMAGE_CLAIMS = { loading:false, loaded:false, error:'' };
+const DAMAGE_CLAIMS = { loading:false, loaded:false, error:'', editingUpdatedAt:'' };
+const TEAM_PORTAL = { items:[], loading:false, loaded:false, error:'', claimOptions:[], claimsLoading:false, claimsError:'', claimsForTeamId:'' };
+const TEAM_PORTAL_INSURANCE_TYPES = [
+  {id:'vehicle_damage',title:'Fahrzeug-Schadenversicherung',description:'Reparaturkosten und dokumentierte Fahrzeugschäden.'},
+  {id:'third_party_liability',title:'Haftpflichtversicherung',description:'Schäden gegenüber anderen Teams und Dritten.'},
+  {id:'driver_accident',title:'Fahrer-Unfallversicherung',description:'Unfallbedingte Leistungen für gemeldete Fahrer.'},
+  {id:'equipment',title:'Ausrüstungs- und Technikversicherung',description:'Team-Equipment, Sim-Racing-Hardware und Technik.'},
+  {id:'event_cancellation',title:'Event-Ausfallversicherung',description:'Dokumentierte Kosten bei Ausfall oder Abbruch eines Events.'},
+  {id:'legal_protection',title:'Rechtsschutzversicherung',description:'Unterstützung bei versicherungsbezogenen Rechtsfällen.'}
+];
 const QUICK_DOCUMENT_PRESETS = [
   {key:'request',title:'Antrag an ZFC Racing',description:'Strukturierter Antrag mit Begründung und gewünschter Maßnahme.',fields:['Antragsteller / Team','Antragsart','Betreff','Sachverhalt und Begründung','Beantragte Maßnahme','Gewünschter Termin / Frist','Anlagen und Nachweise']},
   {key:'race-report',title:'Rennvorfallmeldung',description:'Meldung eines Vorfalls während eines Rennens oder einer Session.',fields:['Event / Grand Prix','Session und Runde / Zeitpunkt','Meldende Person / Team','Beteiligte Fahrer / Teams','Streckenabschnitt','Sachverhalt','Beobachtete Folgen','Beweise / Replay-Referenzen','Gewünschte Prüfung']},
@@ -363,7 +372,7 @@ async function syncAppState(){
     SUPABASE.applyingRemote=false;
     const result=await SUPABASE.client.rpc('zfc_merge_app_state',{incoming_state:nextState});
     if(result.error){ SUPABASE.status='Synchronisierung fehlgeschlagen'; SUPABASE.lastSyncError=result.error; console.warn('Supabase-State konnte nicht synchronisiert werden',result.error); }
-    else { applyRemoteState(result.data||nextState); SUPABASE.baseState=cloneState(result.data||nextState); }
+    else { applyRemoteState(result.data||nextState); SUPABASE.baseState=cloneState(result.data||nextState); SUPABASE.lastSyncError=null; }
   }).catch(error=>{
     SUPABASE.applyingRemote=false;
     SUPABASE.status='Synchronisierung fehlgeschlagen';
@@ -448,6 +457,7 @@ async function initSupabase(){
         AUTH.session=null; AUTH.profile=null; AUTH.loginIntroRequested=false;
         DB.vehicleDamageClaims=[];
         Object.assign(DAMAGE_CLAIMS,{loading:false,loaded:false,error:''});
+        Object.assign(TEAM_PORTAL,{items:[],loading:false,loaded:false,error:'',claimOptions:[],claimsLoading:false,claimsError:'',claimsForTeamId:''});
         TIER_CHAT={messages:[],loading:false,sending:false,error:'',connected:false};
         CASE_FINANCIAL.loading.clear(); CASE_FINANCIAL.loaded.clear(); CASE_FINANCIAL.records.clear(); CASE_FINANCIAL.errors.clear();
         Object.assign(HR,{profiles:[],staffRecords:[],reviews:[],training:[],activity:[],loaded:false,loading:false,refreshQueued:false,error:'',editingReviewId:null,editingTrainingId:null});
@@ -524,6 +534,10 @@ async function initSupabase(){
       }).on('postgres_changes',{event:'*',schema:'public',table:'zfc_case_submissions'},payload=>{
         upsertManagedRow(DB.caseSubmissions,payload);
         if(['caseform','case-review-center','tier-office-t3'].includes(ROUTE.page)) render();
+      }).on('postgres_changes',{event:'*',schema:'public',table:'zfc_vehicle_damage_claims'},payload=>{
+        applyVehicleDamageClaimChange(payload);
+      }).on('postgres_changes',{event:'*',schema:'public',table:'zfc_team_portal_items'},payload=>{
+        applyTeamPortalItemChange(payload);
       }).subscribe((status)=>{
         if(status==='SUBSCRIBED'){
           TIER_CHAT.connected=true;
@@ -1728,6 +1742,8 @@ const PAGE_TIERS={
   'quick-documents':1,
   'case-review-center':3,
   'vehicle-damage-claims':3,
+  'team-portals':2,
+  'team-portal':2,
   'database-kb':1,
   warningform:2,
   rulebook:2,
@@ -1951,6 +1967,7 @@ const NAV = [
   {id:'process-reviews', label:'Vorgangsprüfungen', ic:'P3'},
   {id:'case-review-center', label:'Application Center', ic:'AC'},
   {id:'vehicle-damage-claims', label:'Schadenmeldungen', ic:'SD'},
+  {id:'team-portals', label:'Teamportal', ic:'TP'},
   {id:'teams', label:'Teams', ic:'08'},
   {id:'transfers', label:'Transfers', ic:'09'},
   {id:'finance', label:'Finanzen', ic:'10'},
@@ -1976,7 +1993,7 @@ function renderNav(){
     const items=currentTier()>=group.tier?NAV.filter(item=>canAccessPage(item.id)&&(PAGE_TIERS[item.id]??1)===group.tier):[];
     if(!items.length) return '';
     return `<div class="navgroup"><div class="navgroup-title">${group.label}</div>${items.map(item=>`
-      <div class="navitem ${(ROUTE.page===item.id||(item.id==='esport'&&ROUTE.page.startsWith('esport')))?'active':''}" onclick="go('${item.id}')">
+      <div class="navitem ${(ROUTE.page===item.id||(item.id==='esport'&&ROUTE.page.startsWith('esport'))||(item.id==='team-portals'&&ROUTE.page==='team-portal'))?'active':''}" onclick="go('${item.id}')">
         <span class="ic">${item.ic}</span><span class="lbl">${item.label}</span>
       </div>`).join('')}</div>`;
   }).join('');
@@ -2033,6 +2050,8 @@ function render(){
   else if(ROUTE.page==='database-kb') main.innerHTML = pageDatabaseKB();
   else if(ROUTE.page==='case-review-center') main.innerHTML = pageCaseReviewCenter();
   else if(ROUTE.page==='vehicle-damage-claims') main.innerHTML = pageVehicleDamageClaims(ROUTE.id);
+  else if(ROUTE.page==='team-portals') main.innerHTML = pageTeamPortals();
+  else if(ROUTE.page==='team-portal') main.innerHTML = pageTeamPortal(ROUTE.id);
   else if(ROUTE.page==='processes') main.innerHTML = pageProcessCatalog();
   else if(ROUTE.page==='manage') main.innerHTML = pageManage();
   else if(ROUTE.page==='hr') main.innerHTML = pageHR(ROUTE.id);
@@ -3773,6 +3792,8 @@ async function saveCase(id, closeAfter){
       return;
     }
   }
+  const previousCase=c?cloneState(c):null;
+  const previousActivityLog=cloneState(DB.caseActivityLog);
   if(isNew){
     if(!v('f_event').trim() || !v('f_description').trim()){
       alert('Bitte Event und eine Fallbeschreibung eintragen, bevor die Akte angelegt wird.');
@@ -3824,9 +3845,25 @@ async function saveCase(id, closeAfter){
     if(prevDecision!==c.decision) changes.push(`Entscheidung aktualisiert: ${c.decision}`);
     c.history.push({ts:now,text:changes.join(' · ')||'Akte bearbeitet.',actorId,actorTier});
   }
-  addCaseActivity(c, isNew ? 'Akte angelegt.' : (prevStatus!==c.status ? `Status geändert: ${prevStatus} → ${c.status}` : prevDecision!==c.decision ? `Entscheidung aktualisiert: ${c.decision}` : 'Akte bearbeitet.'));
+  addCaseActivity(c, isNew ? 'Akte angelegt.' : (prevStatus!==c.status ? `Status geändert: ${prevStatus} → ${c.status}` : prevDecision!==c.decision ? `Entscheidung aktualisiert: ${c.decision}` : 'Akte bearbeitet.'),false);
   showSavingToast(isNew?'Neue Akte wird gespeichert …':'Änderungen werden gespeichert …');
-  await persist.cases();
+  try{
+    await persist.cases();
+    if(SUPABASE.client&&SUPABASE.lastSyncError) throw SUPABASE.lastSyncError;
+  }catch(error){
+    if(isNew) DB.cases=DB.cases.filter(item=>item.id!==c.id);
+    else {
+      const index=DB.cases.findIndex(item=>item.id===c.id);
+      if(index>=0) DB.cases[index]=previousCase;
+    }
+    DB.caseActivityLog=previousActivityLog;
+    saveKey(KEYS.cases,DB.cases);
+    saveKey(KEYS.caseActivityLog,DB.caseActivityLog);
+    hideSaveToast();
+    console.error('Case save failed',error);
+    showAccessNotice(`Akte konnte nicht gespeichert werden. ${error?.message||'Bitte Verbindung und Berechtigungen prüfen.'}`);
+    return;
+  }
   showSaveToast(isNew?'Akte angelegt und gespeichert.':'Akte gespeichert.');
   if(closeAfter) go('cases'); else go('caseform', c.id);
   return c.id;
@@ -3903,10 +3940,11 @@ async function deleteCase(id){
   }
 }
 
-function addCaseActivity(c, action){
+function addCaseActivity(c, action, sync=true){
   if(!c?.stw || !action) return;
   DB.caseActivityLog.unshift({id:uid(),caseId:c.id,stw:c.stw,action,category:c.category||'Sonstiger Vorfall',ts:Date.now()});
-  persist.caseActivityLog();
+  if(sync) persist.caseActivityLog();
+  else saveKey(KEYS.caseActivityLog,DB.caseActivityLog);
 }
 function categoryColor(category){
   const colors=['#e05b63','#e8a23a','#59b7d4','#8e7bd8','#db6e9e','#62b889','#d7c05e','#d27d4d'];
@@ -4166,6 +4204,7 @@ function damageClaimHistoryEntry(action,reason){
 }
 function pageVehicleDamageClaims(id){
   if(currentTier()<3) return '<div class="panel"><h2>Zugriff nicht freigegeben</h2><p>Schadenmeldungen sind vertraulich und nur für Tier 3 und Tier-3-Manager freigegeben.</p></div>';
+  if(!TEAM_PORTAL.loaded&&!TEAM_PORTAL.loading&&!TEAM_PORTAL.error) loadTeamPortalData();
   if(!DAMAGE_CLAIMS.loaded&&!DAMAGE_CLAIMS.loading&&!DAMAGE_CLAIMS.error) loadVehicleDamageClaims();
   if(DAMAGE_CLAIMS.loading) return '<div class="pagehead"><div><div class="eyebrow">Tier 3 · ZFC Care Insurance</div><h1>Fahrzeugschäden</h1></div></div><div class="panel">Schadenakten werden geladen …</div>';
   if(DAMAGE_CLAIMS.error) return `<div class="pagehead"><div><div class="eyebrow">Tier 3 · ZFC Care Insurance</div><h1>Fahrzeugschäden</h1></div></div><div class="panel"><div class="case-document-error" role="alert">${esc(DAMAGE_CLAIMS.error)}</div><button class="btn primary" onclick="retryVehicleDamageClaims()">Erneut laden</button></div>`;
@@ -4183,6 +4222,11 @@ function pageVehicleDamageClaims(id){
     ${damageClaimWorkflowGuide()}
     <section class="panel damage-claims-list"><div class="damage-section-heading"><div><span class="eyebrow">Zentrale Schadenakten</span><h2>Alle Meldungen</h2></div><span class="tag">${claims.length} Akten</span></div><div class="table-scroll"><table><thead><tr><th>Aktennummer</th><th>Vorfall</th><th>Verursachendes Team</th><th>Fahrzeug</th><th>Status</th><th>Kostenträger</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">Noch keine Schadenmeldungen erfasst.</div></td></tr>'}</tbody></table></div><p class="footer-note">Diese Schadenakten führen keine Buchung in den Team-Finanzen aus. Die Zuordnung wird für die externe Abrechnung dokumentiert.</p></section>`;
 }
+function teamPortalClaimLinkedRecords(claim){
+  const records=TEAM_PORTAL.items.filter(item=>item.claim_id===claim.id);
+  if(!records.length) return '';
+  return `<section class="panel team-portal-claim-links"><div class="damage-section-heading"><div><span class="eyebrow">Teamportal-Verknüpfungen</span><h2>Versicherung &amp; Teamunterlagen</h2></div><span class="tag">${records.length} verknüpft</span></div><div class="team-portal-linked-list">${records.map(item=>`<div><div><strong>${esc(teamPortalItemTitle(item))}</strong><span>${esc(damageClaimTeamName(item.team_id))} · ${esc(teamPortalStatusLabel(item.status))}</span></div><button class="btn small" onclick="go('team-portal',${escAttr(JSON.stringify(item.team_id))})">Teamportal öffnen</button></div>`).join('')}</div></section>`;
+}
 function damageClaimWorkflowGuide(){
   const steps=[
     ['01 · Meldung aufnehmen','Tier 3 legt eine Schadenakte mit Vorfall, Fahrzeug, Teams, Beschreibung und erster Kostenschätzung an. Danach wird sie gespeichert.'],
@@ -4195,6 +4239,7 @@ function damageClaimWorkflowGuide(){
   return `<section class="panel damage-workflow-guide"><div class="damage-section-heading"><div><span class="eyebrow">Arbeitsanleitung</span><h2>Vom Vorfall zur nachvollziehbaren Abrechnung</h2></div><span class="tag">Tier 3</span></div><div class="damage-workflow-steps">${steps.map(([title,text])=>`<article><b>${title}</b><span>${text}</span></article>`).join('')}</div></section>`;
 }
 function pageVehicleDamageClaimForm(claim){
+  DAMAGE_CLAIMS.editingUpdatedAt=claim?.updated_at||'';
   const details=claim?.details||{}, isNew=!claim, locked=claim?.status==='closed';
   const textField=(key,label,placeholder='',type='text')=>`<div class="field"><label for="damage_${key}">${label}</label><input id="damage_${key}" type="${type}" value="${escAttr(details[key]||'')}" placeholder="${escAttr(placeholder)}" ${locked?'disabled':''}></div>`;
   const areaField=(key,label,placeholder='',rows=3)=>`<div class="field"><label for="damage_${key}">${label}</label><textarea id="damage_${key}" rows="${rows}" placeholder="${escAttr(placeholder)}" ${locked?'disabled':''}>${esc(details[key]||'')}</textarea></div>`;
@@ -4211,6 +4256,7 @@ function pageVehicleDamageClaimForm(claim){
       ${claim?`<div class="damage-payment-summary"><strong>Aktuelle Kostenzuordnung</strong><span>${esc(damageClaimPaymentSummary(claim))}</span><small>Nur Dokumentation für die externe Abrechnung; es wird keine Team-Finanzbuchung erzeugt.</small></div>`:''}
       <div class="actions damage-form-actions">${locked?'<span class="tag decided">Abgeschlossen · schreibgeschützt</span>':`<button class="btn primary" onclick="saveVehicleDamageClaim('${escAttr(claim?.id||'')}')">${isNew?'Schadenakte speichern':'Änderungen speichern'}</button>`}${claim?`<button class="btn gold" onclick="downloadVehicleDamageClaimPdf('${escAttr(claim.id)}')">Gesamtdokument als PDF</button>`:''}</div>
     </section>
+    ${claim?teamPortalClaimLinkedRecords(claim):''}
     ${claim&&!locked?damageClaimActions(claim):''}
     ${claim?`<section class="panel"><div class="damage-section-heading"><div><span class="eyebrow">Audit Trail</span><h2>Bearbeitungsverlauf</h2></div><span class="tag">${history.length} Schritte</span></div><div class="damage-history">${history.slice().reverse().map(item=>`<article><b>${esc(item.action||'Bearbeitung')}</b><span>${fmtDateTime(item.ts)} · ${esc(item.actorName||'—')} · Tier ${esc(item.actorTier||'—')}</span><p>${esc(item.reason||'—')}</p></article>`).join('')||'<div class="empty">Noch keine Bearbeitungsschritte.</div>'}</div></section>`:''}`;
 }
@@ -4233,6 +4279,18 @@ function readVehicleDamageClaimDetails(){
   details.currency=document.getElementById('damage_currency')?.value||'EUR';
   return details;
 }
+function applyVehicleDamageClaimChange(payload){
+  const row=payload.new||payload.old;
+  if(!row?.id) return;
+  const index=DB.vehicleDamageClaims.findIndex(claim=>claim.id===row.id);
+  if(payload.eventType==='DELETE'){
+    if(index>=0) DB.vehicleDamageClaims.splice(index,1);
+  }else if(index<0||Date.parse(row.updated_at||0)>=Date.parse(DB.vehicleDamageClaims[index].updated_at||0)){
+    if(index<0) DB.vehicleDamageClaims.unshift(row);
+    else DB.vehicleDamageClaims[index]=row;
+  }
+  if(ROUTE.page==='vehicle-damage-claims'&&!ROUTE.id) render();
+}
 async function saveVehicleDamageClaim(id=''){
   if(currentTier()<3||!SUPABASE.client){ showAccessNotice('Schadenakten können nur durch Tier 3 mit aktiver Supabase-Verbindung gespeichert werden.'); return; }
   if(id&&DB.vehicleDamageClaims.find(item=>item.id===id)?.status==='closed'){ showAccessNotice('Abgeschlossene Schadenakten sind schreibgeschützt.'); return; }
@@ -4243,6 +4301,11 @@ async function saveVehicleDamageClaim(id=''){
   }
   const existing=id?DB.vehicleDamageClaims.find(item=>item.id===id):null;
   if(id&&!existing){ showAccessNotice('Diese Schadenakte ist nicht mehr verfügbar.'); return; }
+  const expectedUpdatedAt=existing?(DAMAGE_CLAIMS.editingUpdatedAt||existing.updated_at):'';
+  if(existing&&expectedUpdatedAt!==existing.updated_at){
+    showAccessNotice('Diese Schadenakte wurde während deiner Bearbeitung geändert. Deine Eingaben bleiben erhalten. Öffne die aktuelle Akte erneut und übertrage deine Änderungen.');
+    return;
+  }
   const history=[...(existing?.history||[]),damageClaimHistoryEntry(existing?'Aktenangaben aktualisiert':'Schadenmeldung erstellt',existing?'Formulardaten und Belegangaben gespeichert.':'Schadenmeldung als Entwurf angelegt.')];
   const payload={
     id:existing?.id||uid(),
@@ -4250,11 +4313,37 @@ async function saveVehicleDamageClaim(id=''){
     status:existing?.status||'draft',details,history,updated_at:new Date().toISOString()
   };
   const query=existing
-    ?SUPABASE.client.from('zfc_vehicle_damage_claims').update(payload).eq('id',existing.id).eq('updated_at',existing.updated_at).select('*').single()
+    ?SUPABASE.client.from('zfc_vehicle_damage_claims').update(payload).eq('id',existing.id).eq('updated_at',expectedUpdatedAt).select('*').single()
     :SUPABASE.client.from('zfc_vehicle_damage_claims').insert(payload).select('*').single();
-  const result=await query;
+  let result;
+  try{
+    result=await query;
+  }catch(error){
+    console.error('Vehicle damage claim save failed',error);
+    showAccessNotice(`Schadenakte konnte nicht gespeichert werden: ${error.message||error}`);
+    return;
+  }
   if(result.error){
     console.error('Vehicle damage claim save failed',result.error);
+    if(existing&&result.error.code==='PGRST116'){
+      let latestData=null;
+      let refreshError=null;
+      try{
+        const latest=await SUPABASE.client.from('zfc_vehicle_damage_claims').select('*').eq('id',existing.id).maybeSingle();
+        if(latest.error) throw latest.error;
+        latestData=latest.data;
+        if(latestData) applyVehicleDamageClaimChange({eventType:'UPDATE',new:latestData});
+      }catch(error){
+        refreshError=error;
+        console.error('Latest vehicle damage claim could not be loaded after a save conflict',error);
+      }
+      showAccessNotice(latestData
+        ?'Diese Schadenakte wurde zwischenzeitlich geändert. Deine Eingaben bleiben erhalten; öffne die aktuelle Akte erneut und übertrage deine Änderungen.'
+        :refreshError
+          ?`Diese Schadenakte wurde zwischenzeitlich geändert, aber der aktuelle Stand konnte nicht geladen werden: ${refreshError.message||refreshError}`
+          :'Diese Schadenakte ist nicht mehr verfügbar. Deine Eingaben bleiben erhalten.');
+      return;
+    }
     showAccessNotice(`Schadenakte konnte nicht gespeichert werden: ${result.error.message}`);
     return;
   }
@@ -4311,12 +4400,39 @@ async function actOnVehicleDamageClaim(id,action){
   if(action==='assign') details.assigned_team_name=damageClaimTeamName(details.assigned_team_id);
   if(action==='reject'||action==='approve') details.decision_reason=[details.decision_reason,reason].filter(Boolean).join('\n');
   const now=new Date().toISOString();
+  const expectedUpdatedAt=claim.updated_at;
   const history=[...(claim.history||[]),damageClaimHistoryEntry(transition.label,reason)];
-  const result=await SUPABASE.client.from('zfc_vehicle_damage_claims')
-    .update({status:transition.to,details,history,updated_at:now})
-    .eq('id',claim.id).eq('updated_at',claim.updated_at).select('*').single();
+  let result;
+  try{
+    result=await SUPABASE.client.from('zfc_vehicle_damage_claims')
+      .update({status:transition.to,details,history,updated_at:now})
+      .eq('id',claim.id).eq('updated_at',expectedUpdatedAt).select('*').single();
+  }catch(error){
+    console.error('Vehicle damage claim workflow update failed',error);
+    showAccessNotice(`Bearbeitungsschritt konnte nicht gespeichert werden: ${error.message||error}`);
+    return;
+  }
   if(result.error){
     console.error('Vehicle damage claim workflow update failed',result.error);
+    if(result.error.code==='PGRST116'){
+      let latestData=null;
+      let refreshError=null;
+      try{
+        const latest=await SUPABASE.client.from('zfc_vehicle_damage_claims').select('*').eq('id',claim.id).maybeSingle();
+        if(latest.error) throw latest.error;
+        latestData=latest.data;
+        if(latestData) applyVehicleDamageClaimChange({eventType:'UPDATE',new:latestData});
+      }catch(error){
+        refreshError=error;
+        console.error('Latest vehicle damage claim could not be loaded after a workflow conflict',error);
+      }
+      showAccessNotice(latestData
+        ?'Die Schadenakte wurde parallel bearbeitet. Der Schritt wurde nicht angewendet; prüfe den aktuellen Status und versuche es erneut.'
+        :refreshError
+          ?`Die Schadenakte wurde parallel bearbeitet, aber der aktuelle Stand konnte nicht geladen werden: ${refreshError.message||refreshError}`
+          :'Diese Schadenakte ist nicht mehr verfügbar.');
+      return;
+    }
     showAccessNotice(`Bearbeitungsschritt konnte nicht gespeichert werden: ${result.error.message}`);
     return;
   }
@@ -4328,6 +4444,365 @@ async function actOnVehicleDamageClaim(id,action){
 function retryVehicleDamageClaims(){
   DAMAGE_CLAIMS.loaded=false; DAMAGE_CLAIMS.error='';
   if(ROUTE.page==='vehicle-damage-claims') render();
+}
+async function loadTeamPortalData(teamId=''){
+  if(currentTier()<2||!SUPABASE.client) return;
+  const requesterId=AUTH.profile?.id||AUTH.session?.user?.id;
+  const jobs=[];
+  if(!TEAM_PORTAL.loaded&&!TEAM_PORTAL.loading){
+    TEAM_PORTAL.loading=true;
+    TEAM_PORTAL.error='';
+    jobs.push((async()=>{
+      try{
+        const result=await SUPABASE.client.from('zfc_team_portal_items').select('*').order('created_at',{ascending:false});
+        if(result.error) throw result.error;
+        if(requesterId&&(AUTH.profile?.id||AUTH.session?.user?.id)===requesterId){
+          TEAM_PORTAL.items=result.data||[];
+          TEAM_PORTAL.loaded=true;
+        }
+      }catch(error){
+        if(requesterId&&(AUTH.profile?.id||AUTH.session?.user?.id)===requesterId){
+          TEAM_PORTAL.error=`Teamportal-Daten konnten nicht geladen werden: ${error.message||error}`;
+          console.error('Team portal load failed',error);
+        }
+      }finally{
+        TEAM_PORTAL.loading=false;
+      }
+    })());
+  }
+  if(teamId&&TEAM_PORTAL.claimsForTeamId!==teamId&&!TEAM_PORTAL.claimsLoading){
+    TEAM_PORTAL.claimsLoading=true;
+    TEAM_PORTAL.claimsError='';
+    TEAM_PORTAL.claimsForTeamId=teamId;
+    jobs.push((async()=>{
+      try{
+        const result=await SUPABASE.client.rpc('zfc_team_portal_damage_claim_options',{p_team_id:teamId});
+        if(result.error) throw result.error;
+        if(requesterId&&(AUTH.profile?.id||AUTH.session?.user?.id)===requesterId&&TEAM_PORTAL.claimsForTeamId===teamId){
+          TEAM_PORTAL.claimOptions=result.data||[];
+        }
+      }catch(error){
+        if(requesterId&&(AUTH.profile?.id||AUTH.session?.user?.id)===requesterId&&TEAM_PORTAL.claimsForTeamId===teamId){
+          TEAM_PORTAL.claimsError=`Schadenakten-Referenzen konnten nicht geladen werden: ${error.message||error}`;
+          console.error('Team portal damage claim references load failed',error);
+        }
+      }finally{
+        if(TEAM_PORTAL.claimsForTeamId===teamId) TEAM_PORTAL.claimsLoading=false;
+      }
+    })());
+  }
+  if(jobs.length){
+    await Promise.all(jobs);
+    if(['team-portals','team-portal','vehicle-damage-claims'].includes(ROUTE.page)) render();
+  }
+}
+function retryTeamPortal(){
+  TEAM_PORTAL.loaded=false;
+  TEAM_PORTAL.error='';
+  TEAM_PORTAL.claimsForTeamId='';
+  TEAM_PORTAL.claimOptions=[];
+  if(['team-portals','team-portal'].includes(ROUTE.page)) render();
+}
+function applyTeamPortalItemChange(payload){
+  const row=payload.new||payload.old;
+  if(!row?.id) return;
+  const index=TEAM_PORTAL.items.findIndex(item=>item.id===row.id);
+  if(payload.eventType==='DELETE'){
+    if(index>=0) TEAM_PORTAL.items.splice(index,1);
+  }else if(index<0||Date.parse(row.updated_at||0)>=Date.parse(TEAM_PORTAL.items[index].updated_at||0)){
+    if(index<0) TEAM_PORTAL.items.unshift(row);
+    else TEAM_PORTAL.items[index]=row;
+  }
+  if(['team-portals','team-portal'].includes(ROUTE.page)) render();
+}
+function teamPortalStatusLabel(status){
+  return ({draft:'Entwurf',requested:'Beantragt',active:'Aktiv dokumentiert',expired:'Abgelaufen',declined:'Abgelehnt',submitted:'Eingereicht',resolved:'Erledigt'})[status]||status||'—';
+}
+function teamPortalItemTitle(item){
+  if(item.item_type==='insurance'){
+    return TEAM_PORTAL_INSURANCE_TYPES.find(type=>type.id===item.data?.policy_type)?.title||item.title;
+  }
+  return item.title;
+}
+function teamPortalItemSummary(item){
+  const data=item.data||{};
+  if(item.item_type==='insurance'){
+    const values=[data.contract_number&&`Vertrag ${data.contract_number}`,data.coverage_limit&&`Deckung ${data.coverage_limit} ${data.currency||'EUR'}`,data.effective_from&&`ab ${fmtDate(data.effective_from)}`];
+    return values.filter(Boolean).join(' · ')||'Noch keine Vertragsdetails hinterlegt.';
+  }
+  if(item.item_type==='driver_contract') return [data.driver_name,data.role,data.effective_from&&`ab ${fmtDate(data.effective_from)}`].filter(Boolean).join(' · ')||'Fahrervertrag';
+  if(item.item_type==='reserve_driver') return [data.driver_name,data.event,data.event_date&&fmtDate(data.event_date)].filter(Boolean).join(' · ')||'Ersatzfahrermeldung';
+  return [data.category,data.due_date&&`Frist ${fmtDate(data.due_date)}`].filter(Boolean).join(' · ')||'Team-Anfrage';
+}
+function teamPortalClaimLabel(claimId){
+  const claim=TEAM_PORTAL.claimOptions.find(item=>item.id===claimId);
+  return claim?`${claim.claim_number} · ${claim.event_name||'Schadenfall'} · ${teamPortalStatusLabel(claim.status)}`:'Verknüpfte Schadenakte';
+}
+function pageTeamPortals(){
+  if(currentTier()<2) return '<div class="panel"><h2>Zugriff nicht freigegeben</h2><p>Das Teamportal ist ab Tier 2 verfügbar.</p></div>';
+  if(!TEAM_PORTAL.loaded&&!TEAM_PORTAL.loading&&!TEAM_PORTAL.error) loadTeamPortalData();
+  if(TEAM_PORTAL.loading) return '<div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamservice</div><h1>Team<b>portal</b></h1></div></div><div class="panel">Teamportal-Daten werden geladen …</div>';
+  if(TEAM_PORTAL.error) return `<div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamservice</div><h1>Team<b>portal</b></h1></div></div><div class="panel"><p class="case-document-error" role="alert">${esc(TEAM_PORTAL.error)}</p><button class="btn primary" onclick="retryTeamPortal()">Erneut laden</button></div>`;
+  const cards=DB.teams.map(team=>{
+    const items=TEAM_PORTAL.items.filter(item=>item.team_id===team.id);
+    const policies=items.filter(item=>item.item_type==='insurance');
+    const open=items.filter(item=>['draft','requested','submitted'].includes(item.status)).length;
+    return `<button class="team-portal-card" style="--team-accent:${escAttr(team.color||'var(--gold)')}" onclick="go('team-portal',${escAttr(JSON.stringify(team.id))})">
+      <span class="team-portal-card-top"><span class="team-portal-mark">${esc(teamInitials(team))}</span><span class="tag">${items.length} Einträge</span></span>
+      <strong>${esc(team.name)}</strong><small>${esc(team.country||'Teamportal')}</small>
+      <span class="team-portal-card-metrics"><span>${policies.length} Versicherungen</span><span>${open} offen</span></span>
+      <span class="team-portal-card-open">Portal öffnen →</span>
+    </button>`;
+  }).join('');
+  const insured=TEAM_PORTAL.items.filter(item=>item.item_type==='insurance'&&item.status==='active').length;
+  const pending=TEAM_PORTAL.items.filter(item=>['draft','requested','submitted'].includes(item.status)).length;
+  return `<div class="team-portal-page">
+    <div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamservice &amp; Dokumentation</div><h1>Team<b>portal</b></h1><p>Verträge, Versicherungen, Fahrerunterlagen und Team-Anliegen zentral pro Team verwalten.</p></div><div class="actions"><button class="btn" onclick="retryTeamPortal()">Neu laden</button><button class="btn gold" onclick="downloadTeamPortalFormPdf(DB.teams[0]?.id||'','insurance')">Versicherungsformular PDF</button></div></div>
+    <div class="grid cols-3 team-portal-stats"><div class="stat"><div class="n">${DB.teams.length}</div><div class="l">Teamportale</div></div><div class="stat green"><div class="n">${insured}</div><div class="l">Aktiv dokumentierte Policen</div></div><div class="stat amber"><div class="n">${pending}</div><div class="l">Offene Einträge</div></div></div>
+    <section class="panel team-portal-notice"><strong>Hinweis zu Versicherungsdokumenten</strong><p>Das Portal erfasst Vertragsdaten und erzeugt ausfüllbare Dokumentationsvorlagen. Es vermittelt keine Versicherung und ersetzt weder ein Angebot noch eine rechtsverbindliche Police oder Rechtsberatung. Einen Vertrag nur dann als aktiv dokumentieren, wenn die externe Bestätigung vorliegt.</p></section>
+    <div class="team-portal-grid">${cards||'<div class="panel empty">Keine Teams angelegt.</div>'}</div>
+  </div>`;
+}
+function teamPortalField(id,label,placeholder='',type='text',required=false){
+  return `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="${type}" placeholder="${escAttr(placeholder)}" ${required?'required':''}></div>`;
+}
+function teamPortalSelect(id,label,options,emptyLabel='Bitte auswählen',required=false){
+  return `<div class="field"><label for="${id}">${label}</label><select id="${id}" ${required?'required':''}><option value="">${emptyLabel}</option>${options}</select></div>`;
+}
+function pageTeamPortal(teamId){
+  if(currentTier()<2) return '<div class="panel"><h2>Zugriff nicht freigegeben</h2><p>Das Teamportal ist ab Tier 2 verfügbar.</p></div>';
+  if(!TEAM_PORTAL.loaded&&!TEAM_PORTAL.loading&&!TEAM_PORTAL.error||teamId&&TEAM_PORTAL.claimsForTeamId!==teamId&&!TEAM_PORTAL.claimsLoading) loadTeamPortalData(teamId||'');
+  if(TEAM_PORTAL.loading||teamId&&TEAM_PORTAL.claimsLoading) return '<div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamportal</div><h1>Teamportal</h1></div></div><div class="panel">Teamdaten werden geladen …</div>';
+  if(TEAM_PORTAL.error) return `<div class="panel"><p class="case-document-error" role="alert">${esc(TEAM_PORTAL.error)}</p><button class="btn primary" onclick="retryTeamPortal()">Erneut laden</button></div>`;
+  const team=DB.teams.find(item=>item.id===teamId);
+  if(!team) return `<div class="panel"><h2>Team nicht gefunden</h2><button class="btn" onclick="go('team-portals')">Zur Teamübersicht</button></div>`;
+  const items=TEAM_PORTAL.items.filter(item=>item.team_id===team.id).sort((a,b)=>new Date(b.updated_at||0)-new Date(a.updated_at||0));
+  const contracts=items.filter(item=>item.item_type==='insurance');
+  const drivers=DB.drivers.filter(driver=>driver.teamId===team.id);
+  const linkedClaims=TEAM_PORTAL.claimOptions.map(claim=>`<option value="${escAttr(claim.id)}">${esc(claim.claim_number)} · ${esc(claim.event_name||'Schadenfall')} · ${esc(teamPortalStatusLabel(claim.status))}</option>`).join('');
+  const typeOptions=TEAM_PORTAL_INSURANCE_TYPES.map(type=>`<option value="${type.id}">${esc(type.title)}</option>`).join('');
+  const driverOptions=drivers.map(driver=>`<option value="${escAttr(driverName(driver))}">${esc(driverName(driver))}${driver.number?` (#${esc(driver.number)})`:''}</option>`).join('');
+  const claimError=TEAM_PORTAL.claimsError?`<p class="case-document-error" role="alert">${esc(TEAM_PORTAL.claimsError)}</p>`:'';
+  const itemCards=items.map(item=>{
+    const claim=item.claim_id?`<span class="team-portal-related">Schadenakte: ${esc(teamPortalClaimLabel(item.claim_id))}</span>`:'';
+    const statusActions=teamPortalNextStatuses(item).map(([status,label])=>`<button class="btn small" onclick="updateTeamPortalItemStatus(${escAttr(JSON.stringify(item.id))},${escAttr(JSON.stringify(status))})">${esc(label)}</button>`).join('');
+    return `<article class="team-portal-record">
+      <div class="team-portal-record-head"><div><span class="eyebrow">${esc(({insurance:'Versicherung',driver_contract:'Fahrervertrag',reserve_driver:'Ersatzfahrermeldung',support_request:'Team-Anliegen'})[item.item_type]||'Teamdokument')}</span><h3>${esc(teamPortalItemTitle(item))}</h3></div><span class="tag ${item.status==='active'?'decided':item.status==='declined'?'open':'invest'}">${esc(teamPortalStatusLabel(item.status))}</span></div>
+      <p>${esc(teamPortalItemSummary(item))}</p>${claim}
+      ${item.data?.notes||item.data?.details?`<div class="team-portal-record-notes">${esc(item.data.notes||item.data.details)}</div>`:''}
+      <div class="team-portal-record-foot"><small>Aktualisiert ${fmtDateTime(item.updated_at)}</small><div class="actions">${statusActions}<button class="btn small gold" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},${escAttr(JSON.stringify(item.item_type))},${escAttr(JSON.stringify(item.id))})">PDF herunterladen</button></div></div>
+    </article>`;
+  }).join('');
+  return `<div class="team-portal-page">
+    <div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamportal / ${esc(team.country||'')}</div><h1><b>${esc(team.name)}</b></h1><p>Teamakte mit Policen, Fahrerverträgen, Ersatzfahrern und Serviceanfragen.</p></div><div class="actions"><button class="btn" onclick="go('team-portals')">← Alle Teams</button><button class="btn gold" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'insurance')">Formular-PDFs</button></div></div>
+    <div class="grid cols-4 team-portal-stats"><div class="stat"><div class="n">${contracts.length}</div><div class="l">Versicherungsverträge</div></div><div class="stat green"><div class="n">${contracts.filter(item=>item.status==='active').length}</div><div class="l">Aktiv dokumentiert</div></div><div class="stat"><div class="n">${drivers.length}</div><div class="l">Gemeldete Fahrer</div></div><div class="stat amber"><div class="n">${items.filter(item=>['draft','requested','submitted'].includes(item.status)).length}</div><div class="l">Offene Vorgänge</div></div></div>
+    <section class="panel team-portal-notice"><strong>Dokumentation statt Versicherungsvermittlung</strong><p>Ein Eintrag mit Status „Aktiv dokumentiert“ setzt eine bereits extern bestätigte Police voraus. Die PDF-Ausgabe ist eine interne Vorlage bzw. Übersicht, kein Versicherungsvertrag oder Versicherungsnachweis.</p></section>
+    ${claimError}
+    <div class="team-portal-workspace">
+      <section class="panel team-portal-editor"><div class="damage-section-heading"><div><span class="eyebrow">Versicherungsschutz</span><h2>Police hinterlegen</h2></div><span class="tag">6 Vertragsarten</span></div>
+        <p>Wähle einen Versicherungstyp, erfasse die extern bestätigten Vertragsdaten und verknüpfe bei Bedarf eine passende Schadenakte.</p>
+        <form onsubmit="event.preventDefault();saveTeamPortalItem(${escAttr(JSON.stringify(team.id))},'insurance')">
+          <div class="grid cols-2">${teamPortalSelect('portal_policy_type','Versicherungsart',typeOptions,'Versicherungsart wählen',true)}${teamPortalSelect('portal_insurance_status','Dokumentationsstatus','<option value="requested">Beantragt / in Prüfung</option><option value="active">Extern bestätigt · aktiv dokumentieren</option><option value="expired">Abgelaufen</option><option value="declined">Abgelehnt</option>')}</div>
+          <div class="grid cols-2">${teamPortalField('portal_contract_number','Externe Vertragsnummer','falls vorhanden')}${teamPortalField('portal_coverage_limit','Deckungssumme','Betrag','number')}${teamPortalField('portal_premium','Prämie','Betrag','number')}${teamPortalSelect('portal_currency','Währung','<option value="EUR">EUR</option><option value="CHF">CHF</option><option value="USD">USD</option><option value="GBP">GBP</option>')}</div>
+          <div class="grid cols-2">${teamPortalField('portal_effective_from','Gültig ab','','date')}${teamPortalField('portal_effective_to','Gültig bis','','date')}</div>
+          ${teamPortalSelect('portal_claim_id','Mit Schadenmeldung verknüpfen',linkedClaims,'Keine Verknüpfung')}
+          <div class="field"><label for="portal_insurance_notes">Anmerkungen / externer Ansprechpartner</label><textarea id="portal_insurance_notes" rows="3" placeholder="Versicherer, Ansprechpartner, Selbstbehalt oder offene Punkte"></textarea></div>
+          <label class="checkline team-portal-confirm"><input id="portal_insurance_confirmed" type="checkbox"> Ich bestätige, dass ein als aktiv dokumentierter Vertrag extern abgeschlossen und bestätigt ist.</label>
+          <div class="actions"><button class="btn primary" type="submit">Vertrag im Teamportal hinterlegen</button><button class="btn" type="button" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'insurance')">Leeres Formular-PDF</button></div>
+        </form>
+      </section>
+      <section class="panel team-portal-editor"><div class="damage-section-heading"><div><span class="eyebrow">Fahrerunterlagen</span><h2>Fahrervertrag hinterlegen</h2></div></div>
+        <form onsubmit="event.preventDefault();saveTeamPortalItem(${escAttr(JSON.stringify(team.id))},'driver_contract')">
+          <div class="grid cols-2">${teamPortalSelect('portal_driver_name','Fahrer',driverOptions,'Fahrer auswählen')}${teamPortalField('portal_driver_role','Rolle / Vertragsart','Stammfahrer, Coach, …')}</div>
+          <div class="grid cols-2">${teamPortalField('portal_driver_from','Vertragsbeginn','','date')}${teamPortalField('portal_driver_to','Vertragsende','','date')}</div>
+          <div class="field"><label for="portal_driver_notes">Vereinbarungen / Notizen</label><textarea id="portal_driver_notes" rows="3" placeholder="Pflichten, Laufzeit, Kontakt und offene Unterschriften"></textarea></div>
+          <div class="actions"><button class="btn primary" type="submit">Fahrervertrag speichern</button><button class="btn" type="button" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'driver_contract')">Leeres Formular-PDF</button></div>
+        </form>
+      </section>
+      <section class="panel team-portal-editor"><div class="damage-section-heading"><div><span class="eyebrow">Einsatzplanung</span><h2>Ersatzfahrer melden</h2></div></div>
+        <form onsubmit="event.preventDefault();saveTeamPortalItem(${escAttr(JSON.stringify(team.id))},'reserve_driver')">
+          <div class="grid cols-2">${teamPortalField('portal_reserve_name','Ersatzfahrer / Kontakt','Name', 'text',true)}${teamPortalField('portal_reserve_replaces','Ersetzt Fahrer','Name')}</div>
+          <div class="grid cols-2">${teamPortalField('portal_reserve_event','Event / Session','Event / Rennen')}${teamPortalField('portal_reserve_date','Einsatztag','','date')}</div>
+          <div class="field"><label for="portal_reserve_reason">Grund / Verfügbarkeit</label><textarea id="portal_reserve_reason" rows="3" placeholder="Grund der Meldung und Erreichbarkeit"></textarea></div>
+          <div class="actions"><button class="btn primary" type="submit">Ersatzfahrermeldung speichern</button><button class="btn" type="button" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'reserve_driver')">Formular-PDF</button></div>
+        </form>
+      </section>
+      <section class="panel team-portal-editor"><div class="damage-section-heading"><div><span class="eyebrow">Teamservice</span><h2>Anfrage / Unterlage</h2></div></div>
+        <form onsubmit="event.preventDefault();saveTeamPortalItem(${escAttr(JSON.stringify(team.id))},'support_request')">
+          <div class="grid cols-2">${teamPortalSelect('portal_request_category','Bereich','<option>Fahrerwechsel</option><option>Lizenz / Registrierung</option><option>Rennanmeldung</option><option>Technik / Equipment</option><option>Abrechnung</option><option>Sonstiges</option>')}${teamPortalField('portal_request_due','Gewünschte Frist','','date')}</div>
+          ${teamPortalField('portal_request_title','Betreff','Kurzer Titel','text',true)}
+          <div class="field"><label for="portal_request_details">Beschreibung / benötigte Unterlage</label><textarea id="portal_request_details" rows="3" placeholder="Anliegen, Frist und benötigte Unterstützung"></textarea></div>
+          <div class="actions"><button class="btn primary" type="submit">Anfrage dokumentieren</button><button class="btn" type="button" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'support_request')">Anfrageformular-PDF</button></div>
+        </form>
+      </section>
+    </div>
+    <section class="panel team-portal-records"><div class="damage-section-heading"><div><span class="eyebrow">Teamakte</span><h2>Hinterlegte Verträge &amp; Vorgänge</h2></div><span class="tag">${items.length} Einträge</span></div><div class="team-portal-record-list">${itemCards||'<div class="empty">Für dieses Team sind noch keine Verträge oder Vorgänge hinterlegt.</div>'}</div></section>
+  </div>`;
+}
+async function saveTeamPortalItem(teamId,itemType){
+  if(currentTier()<2||!SUPABASE.client){ showAccessNotice('Teamportal-Einträge können nur ab Tier 2 mit aktiver Supabase-Verbindung gespeichert werden.'); return; }
+  const team=DB.teams.find(item=>item.id===teamId);
+  if(!team){ showAccessNotice('Das ausgewählte Team ist nicht mehr verfügbar.'); return; }
+  const value=id=>document.getElementById(id)?.value.trim()||'';
+  let title='',status='submitted',claimId=null,data={};
+  if(itemType==='insurance'){
+    const policyType=value('portal_policy_type');
+    const policy=TEAM_PORTAL_INSURANCE_TYPES.find(type=>type.id===policyType);
+    if(!policy){ showAccessNotice('Bitte eine der sechs Versicherungsarten auswählen.'); return; }
+    title=policy.title;
+    status=value('portal_insurance_status')||'requested';
+    if(status==='active'&&(!document.getElementById('portal_insurance_confirmed')?.checked||!value('portal_contract_number'))){
+      showAccessNotice('Für den Status „Aktiv dokumentiert“ müssen die externe Vertragsnummer und die Bestätigung eines extern abgeschlossenen Vertrags vorliegen.');
+      return;
+    }
+    claimId=value('portal_claim_id')||null;
+    data={policy_type:policyType,contract_number:value('portal_contract_number'),coverage_limit:value('portal_coverage_limit'),premium:value('portal_premium'),currency:value('portal_currency')||'EUR',effective_from:value('portal_effective_from'),effective_to:value('portal_effective_to'),notes:value('portal_insurance_notes'),external_confirmation:status==='active'};
+  }else if(itemType==='driver_contract'){
+    data={driver_name:value('portal_driver_name'),role:value('portal_driver_role'),effective_from:value('portal_driver_from'),effective_to:value('portal_driver_to'),notes:value('portal_driver_notes'),contract_signed:false};
+    title=data.driver_name?`Fahrervertrag · ${data.driver_name}`:'Fahrervertrag';
+    status='draft';
+  }else if(itemType==='reserve_driver'){
+    data={driver_name:value('portal_reserve_name'),replaces_driver:value('portal_reserve_replaces'),event:value('portal_reserve_event'),event_date:value('portal_reserve_date'),notes:value('portal_reserve_reason')};
+    if(!data.driver_name){ showAccessNotice('Bitte den Ersatzfahrer bzw. Kontakt eintragen.'); return; }
+    title=`Ersatzfahrermeldung · ${data.driver_name}`;
+  }else if(itemType==='support_request'){
+    data={category:value('portal_request_category'),due_date:value('portal_request_due'),details:value('portal_request_details')};
+    title=value('portal_request_title');
+    if(!title){ showAccessNotice('Bitte einen Betreff für die Anfrage angeben.'); return; }
+  }else{
+    showAccessNotice('Dieser Teamportal-Eintragstyp ist nicht verfügbar.');
+    return;
+  }
+  let result;
+  try{
+    result=await SUPABASE.client.from('zfc_team_portal_items').insert({team_id:teamId,item_type:itemType,title,status,claim_id:claimId,data}).select('*').single();
+  }catch(error){
+    console.error('Team portal item save failed',error);
+    showAccessNotice(`Teamportal-Eintrag konnte nicht gespeichert werden: ${error.message||error}`);
+    return;
+  }
+  if(result.error){
+    console.error('Team portal item save failed',result.error);
+    showAccessNotice(`Teamportal-Eintrag konnte nicht gespeichert werden: ${result.error.message}`);
+    return;
+  }
+  applyTeamPortalItemChange({eventType:'INSERT',new:result.data});
+  showAccessNotice('Eintrag wurde im Teamportal gespeichert.');
+  render();
+}
+function teamPortalNextStatuses(item){
+  if(item.item_type==='insurance'){
+    if(item.status==='requested') return [['active','Als extern bestätigt aktiv dokumentieren'],['declined','Als abgelehnt markieren']];
+    if(item.status==='active') return [['expired','Als abgelaufen markieren']];
+    if(['expired','declined'].includes(item.status)) return [['requested','Erneut beantragen']];
+  }
+  if(item.item_type==='driver_contract'){
+    if(item.status==='draft') return [['submitted','Zur Unterschrift vorlegen'],['active','Als unterzeichnet dokumentieren']];
+    if(item.status==='submitted') return [['active','Als unterzeichnet dokumentieren']];
+    if(item.status==='active') return [['expired','Als beendet markieren']];
+  }
+  if(['reserve_driver','support_request'].includes(item.item_type)&&item.status==='submitted') return [['resolved','Als erledigt markieren']];
+  return [];
+}
+async function updateTeamPortalItemStatus(itemId,status){
+  if(currentTier()<2||!SUPABASE.client){ showAccessNotice('Teamportal-Einträge können nur ab Tier 2 geändert werden.'); return; }
+  const item=TEAM_PORTAL.items.find(record=>record.id===itemId);
+  if(!item||!teamPortalNextStatuses(item).some(([next])=>next===status)){ showAccessNotice('Dieser Statuswechsel ist für den Eintrag nicht vorgesehen.'); return; }
+  if(item.item_type==='insurance'&&status==='active'){
+    if(!item.data?.contract_number){ showAccessNotice('Für eine aktive Police muss zuerst die externe Vertragsnummer hinterlegt werden.'); return; }
+    if(!window.confirm('Bestätigst du, dass der externe Versicherungsvertrag abgeschlossen und bestätigt wurde?')) return;
+  }
+  if(item.item_type==='driver_contract'&&status==='active'&&!window.confirm('Bestätigst du, dass der Fahrervertrag von den zuständigen Parteien unterzeichnet wurde?')) return;
+  const updatePayload={status};
+  if(item.item_type==='insurance'&&status==='active') updatePayload.data={...item.data,external_confirmation:true};
+  if(item.item_type==='driver_contract'&&status==='active') updatePayload.data={...item.data,contract_signed:true};
+  let result;
+  try{
+    result=await SUPABASE.client.from('zfc_team_portal_items').update(updatePayload).eq('id',itemId).select('*').single();
+  }catch(error){
+    console.error('Team portal status update failed',error);
+    showAccessNotice(`Status konnte nicht gespeichert werden: ${error.message||error}`);
+    return;
+  }
+  if(result.error){
+    console.error('Team portal status update failed',result.error);
+    showAccessNotice(`Status konnte nicht gespeichert werden: ${result.error.message}`);
+    return;
+  }
+  applyTeamPortalItemChange({eventType:'UPDATE',new:result.data});
+}
+function downloadTeamPortalFormPdf(teamId,itemType,itemId=''){
+  if(currentTier()<2){ showAccessNotice('Teamportal-PDFs sind ab Tier 2 verfügbar.'); return; }
+  if(!window.jspdf?.jsPDF){ showAccessNotice('PDF-Engine nicht verfügbar. Bitte Seite neu laden.'); return; }
+  const team=DB.teams.find(item=>item.id===teamId);
+  if(!team){ showAccessNotice('Team nicht gefunden.'); return; }
+  const item=itemId?TEAM_PORTAL.items.find(record=>record.id===itemId):null;
+  if(itemId&&(!item||item.team_id!==teamId||item.item_type!==itemType)){ showAccessNotice('Das Teamportal-Dokument ist nicht verfügbar.'); return; }
+  if(!['insurance','driver_contract','reserve_driver','support_request'].includes(itemType)){ showAccessNotice('Dieser Formular-Typ ist nicht verfügbar.'); return; }
+  const data=item?.data||{};
+  const labels={
+    insurance:[['Versicherungsart',TEAM_PORTAL_INSURANCE_TYPES.find(type=>type.id===data.policy_type)?.title||''],['Externe Vertragsnummer',data.contract_number],['Dokumentationsstatus',teamPortalStatusLabel(item?.status)],['Deckungssumme',data.coverage_limit&&`${data.coverage_limit} ${data.currency||'EUR'}`],['Prämie',data.premium&&`${data.premium} ${data.currency||'EUR'}`],['Gültig ab',data.effective_from],['Gültig bis',data.effective_to],['Verknüpfte Schadenakte',item?.claim_id?teamPortalClaimLabel(item.claim_id):''],['Anmerkungen',data.notes]],
+    driver_contract:[['Fahrer',data.driver_name],['Rolle / Vertragsart',data.role],['Vertragsbeginn',data.effective_from],['Vertragsende',data.effective_to],['Vereinbarungen',data.notes]],
+    reserve_driver:[['Ersatzfahrer',data.driver_name],['Ersetzt Fahrer',data.replaces_driver],['Event / Session',data.event],['Einsatztag',data.event_date],['Grund / Verfügbarkeit',data.notes]],
+    support_request:[['Bereich',data.category],['Betreff',item?.title],['Gewünschte Frist',data.due_date],['Beschreibung',data.details]]
+  };
+  const titles={insurance:'Versicherungsformular',driver_contract:'Fahrervertrag',reserve_driver:'Ersatzfahrermeldung',support_request:'Team-Anfrage'};
+  const fields={
+    insurance:['Versicherungsart','Externe Vertragsnummer','Versicherer / Ansprechpartner','Deckungssumme und Währung','Prämie und Zahlungsintervall','Beginn und Ende der Laufzeit','Verknüpfte Schadenakte','Selbstbehalt / Ausschlüsse','Anmerkungen'],
+    driver_contract:['Fahrer und Team','Rolle / Vertragsart','Beginn und Ende der Laufzeit','Pflichten und Vereinbarungen','Kontakt / Notfallkontakt','Unterschrift Fahrer','Unterschrift Team'],
+    reserve_driver:['Ersatzfahrer / Kontakt','Ersetzt Fahrer','Event / Session','Einsatztag','Grund der Meldung','Verfügbarkeit / Kontakt','Freigabe / Rückmeldung'],
+    support_request:['Bereich / Betreff','Antragsteller / Kontakt','Beschreibung des Anliegens','Benötigte Unterlagen','Gewünschte Frist','Bearbeitungsnotiz']
+  };
+  const pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+  const left=18,right=192,bottom=270;
+  let y=28;
+  const header=()=>{
+    pdf.setFont('helvetica','bold');pdf.setFontSize(8);pdf.setTextColor(200,16,46);
+    pdf.text('ZFC RACING · TEAMPORTAL',left,16);
+    pdf.setFont('helvetica','normal');pdf.setTextColor(100,100,100);
+    pdf.text(team.name,right,16,{align:'right'});
+    pdf.setDrawColor(218,218,218);pdf.line(left,20,right,20);
+  };
+  const writeField=(label,value='')=>{
+    const lines=pdf.splitTextToSize(value||'________________________________________________________________________________',165);
+    if(y+9>bottom){pdf.addPage();header();y=28;}
+    pdf.setFont('helvetica','bold');pdf.setFontSize(9);pdf.setTextColor(55,55,55);pdf.text(label,left,y);y+=5;
+    pdf.setFont('helvetica','normal');pdf.setFontSize(10);pdf.setTextColor(35,35,35);
+    for(const line of lines){
+      if(y+5>bottom){pdf.addPage();header();y=28;}
+      pdf.text(line,left,y);y+=5;
+    }
+    y+=4;
+  };
+  header();
+  pdf.setFont('helvetica','bold');pdf.setFontSize(17);pdf.setTextColor(25,25,25);
+  pdf.text(titles[itemType]||'Teamformular',left,y);y+=9;
+  pdf.setFont('helvetica','normal');pdf.setFontSize(9);pdf.setTextColor(90,90,90);
+  pdf.text(item?`Dokumentation · ${teamPortalStatusLabel(item.status)} · ${fmtDateTime(item.updated_at)}`:'Ausfüllbare Vorlage · nicht rechtsverbindlich',left,y);y+=10;
+  pdf.setFont('helvetica','bold');pdf.setFontSize(11);pdf.setTextColor(163,131,27);pdf.text(`Team: ${team.name}`,left,y);y+=9;
+  const recordFields=labels[itemType];
+  if(item&&recordFields){
+    recordFields.forEach(([label,value])=>writeField(label,value||''));
+  }else{
+    (fields[itemType]||fields.support_request).forEach(label=>writeField(label));
+  }
+  if(itemType==='insurance'||itemType==='driver_contract'){
+    writeField('Ort / Datum');
+    writeField('Unterschrift Team / zeichnungsberechtigte Person');
+    writeField('Unterschrift Fahrer / Versicherungsnehmer');
+  }
+  if(itemType==='insurance'||itemType==='driver_contract'){
+    pdf.setFont('helvetica','italic');pdf.setFontSize(8);pdf.setTextColor(130,70,70);
+    const disclaimer=pdf.splitTextToSize('Nur interne Dokumentations- und Ausfüllhilfe. Keine Versicherungsvermittlung, Police, verbindliche Deckungszusage oder Rechtsberatung. Rechtsverbindliche Vereinbarungen sind separat durch die zuständigen Parteien abzuschließen.',170);
+    if(y+disclaimer.length*4>bottom){pdf.addPage();header();y=28;}
+    pdf.text(disclaimer,left,y);
+  }
+  const pages=pdf.getNumberOfPages();
+  for(let page=1;page<=pages;page++){
+    pdf.setPage(page);pdf.setFont('helvetica','normal');pdf.setFontSize(8);pdf.setTextColor(120,120,120);
+    pdf.text(`${team.name} · Teamportal`,left,286);pdf.text(`Seite ${page} / ${pages}`,right,286,{align:'right'});
+  }
+  pdf.save(`${team.name.replace(/[^a-z0-9_-]+/gi,'-')}-${itemType}${itemId?'-dokument':''}.pdf`);
 }
 function downloadVehicleDamageClaimPdf(id){
   if(currentTier()<3){ showAccessNotice('Der Download dieser vertraulichen Schadenakte ist Tier 3 vorbehalten.'); return; }

@@ -400,6 +400,84 @@ test('Vehicle damage claims are restricted to Tier 3 and document insurance vers
   assert.match(vm.runInContext(`damageClaimWorkflowGuide()`,context),/Extern abrechnen/);
 });
 
+test('Team portals are visible from Tier 2 and expose six insurance options plus team workflows',()=>{
+  const context=createAppContext();
+  vm.runInContext(`AUTH.profile={id:'tier-1',access_tier:1};`,context);
+  assert.equal(vm.runInContext(`canAccessPage('team-portals')`,context),false);
+  assert.equal(vm.runInContext(`canAccessPage('team-portal')`,context),false);
+  vm.runInContext(`
+    AUTH.profile={id:'tier-2',access_tier:2};
+    DB.teams=[{id:'team-a',name:'Team A',country:'Deutschland',color:'#123456'}];
+    DB.drivers=[{id:'driver-a',teamId:'team-a',firstName:'Alex',lastName:'Racer',number:'7'}];
+    TEAM_PORTAL.loaded=true;
+    TEAM_PORTAL.items=[];
+    TEAM_PORTAL.claimOptions=[{id:'claim-a',claim_number:'ZFC-SCH-1',status:'review',event_name:'GP Test'}];
+  `,context);
+  assert.equal(vm.runInContext(`canAccessPage('team-portals')`,context),true);
+  assert.equal(vm.runInContext(`TEAM_PORTAL_INSURANCE_TYPES.length`,context),6);
+  const overview=vm.runInContext(`pageTeamPortals()`,context);
+  assert.match(overview,/Aktiv dokumentierte Policen/);
+  assert.match(overview,/Team A/);
+  const portal=vm.runInContext(`pageTeamPortal('team-a')`,context);
+  for(const label of ['Police hinterlegen','Fahrervertrag hinterlegen','Ersatzfahrer melden','Anfrage \\/ Unterlage','Mit Schadenmeldung verknüpfen','Formular-PDFs']){
+    assert.match(portal,new RegExp(label));
+  }
+  assert.match(portal,/ZFC-SCH-1/);
+  assert.match(portal,/extern abgeschlossen und bestätigt/);
+});
+
+test('Team insurance PDFs are labeled as non-binding templates and preserve linked claims',()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'tier-2',access_tier:2};
+    DB.teams=[{id:'team-a',name:'Team A'}];
+    TEAM_PORTAL.claimOptions=[{id:'claim-a',claim_number:'ZFC-SCH-1',status:'review',event_name:'GP Test'}];
+    TEAM_PORTAL.items=[{id:'policy-a',team_id:'team-a',item_type:'insurance',status:'requested',claim_id:'claim-a',updated_at:'2026-12-17T10:00:00Z',data:{policy_type:'vehicle_damage',contract_number:'POL-42',notes:'Werkstattdeckung'}}];
+    let pdfText=[],pdfFilename='';
+    const pdfMock={setFont(){},setFontSize(){},setTextColor(){},setDrawColor(){},line(){},text(value){pdfText.push(String(value));},splitTextToSize(value){return [String(value)];},addPage(){},getNumberOfPages(){return 1;},setPage(){},save(value){pdfFilename=value;}};
+    window.jspdf={jsPDF:function(){return pdfMock;}};
+  `,context);
+  vm.runInContext(`downloadTeamPortalFormPdf('team-a','insurance','policy-a')`,context);
+  const rendered=vm.runInContext('pdfText.join(" ")',context);
+  assert.match(rendered,/ZFC-SCH-1/);
+  assert.match(rendered,/Keine Versicherungsvermittlung/);
+  assert.match(vm.runInContext('pdfFilename',context),/insurance-dokument\.pdf/);
+});
+
+test('Damage claim realtime updates refresh the list without replacing an open edit form',()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    DB.vehicleDamageClaims=[{id:'claim-1',updated_at:'2026-12-15T10:00:00Z',details:{event:'Alt'}}];
+    ROUTE={page:'vehicle-damage-claims',id:'claim-1'};
+    DAMAGE_CLAIMS.editingUpdatedAt='2026-12-15T10:00:00Z';
+    let renderCount=0;render=()=>{renderCount++;};
+    applyVehicleDamageClaimChange({eventType:'UPDATE',new:{id:'claim-1',updated_at:'2026-12-15T11:00:00Z',details:{event:'Neu'}}});
+    applyVehicleDamageClaimChange({eventType:'UPDATE',new:{id:'claim-1',updated_at:'2026-12-15T10:30:00Z',details:{event:'Veraltet'}}});
+  `,context);
+  assert.equal(vm.runInContext('DB.vehicleDamageClaims[0].details.event',context),'Neu');
+  assert.equal(vm.runInContext('renderCount',context),0);
+
+  vm.runInContext(`
+    ROUTE.id=null;
+    applyVehicleDamageClaimChange({eventType:'UPDATE',new:{id:'claim-1',updated_at:'2026-12-15T12:00:00Z',details:{event:'Aktuell'}}});
+    let accessMessage='';
+    showAccessNotice=message=>{accessMessage=message;};
+    document.getElementById=id=>({value:({
+      damage_incident_date:'2026-12-15',damage_event:'GP Test',damage_vehicle_number:'17',
+      damage_causing_team_id:'team-a',damage_affected_team_id:'team-b',
+      damage_circumstances:'Incident details',damage_damage_description:'Damage details',
+      damage_currency:'EUR'
+    })[id]||''});
+    AUTH.profile={id:'manager',access_tier:3};
+    SUPABASE.client={from(){throw new Error('stale form must not write');}};
+  `,context);
+  return vm.runInContext(`saveVehicleDamageClaim('claim-1')`,context).then(()=>{
+    assert.equal(vm.runInContext('renderCount',context),1);
+    assert.match(vm.runInContext('accessMessage',context),/während deiner Bearbeitung geändert/);
+    assert.equal(vm.runInContext('DB.vehicleDamageClaims[0].details.event',context),'Aktuell');
+  });
+});
+
 test('Damage claim PDF contains evidence, invoice, insurance decision, and external-payment disclaimer',()=>{
   const context=createAppContext();
   vm.runInContext(`
@@ -448,6 +526,47 @@ test('Vehicle damage claim storage is restricted by RLS and stamps the Tier-3 ac
     assert.match(sql,/new\.updated_by := auth\.uid\(\)/);
     assert.match(sql,/grant select, insert, update on public\.zfc_vehicle_damage_claims to authenticated/);
   }
+  assert.match(migration,/tablename='zfc_vehicle_damage_claims'/);
+  assert.match(appSource,/table:'zfc_vehicle_damage_claims'[\s\S]*?applyVehicleDamageClaimChange/);
+});
+
+test('Team portal storage is Tier-2 protected and claim references reveal only team-specific summaries',()=>{
+  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261218000000_team_portal_insurance.sql'),'utf8');
+  for(const sql of [schema,migration]){
+    assert.match(sql,/create table if not exists public\.zfc_team_portal_items/);
+    assert.match(sql,/create policy zfc_team_portal_items_tier2_all[\s\S]*?public\.zfc_current_tier\(\) >= 2/);
+    assert.match(sql,/Teamportale dürfen nur ab Tier 2 bearbeitet werden/);
+    assert.match(sql,/references public\.zfc_vehicle_damage_claims\(id\) on delete restrict/);
+    assert.match(sql,/zfc_team_portal_damage_claim_options/);
+    assert.match(sql,/public\.zfc_current_tier\(\) < 2 or auth\.uid\(\) is null/);
+    assert.match(sql,/vehicle_damage','third_party_liability','driver_accident','equipment','event_cancellation','legal_protection/);
+  }
+  assert.match(migration,/tablename='zfc_team_portal_items'/);
+  assert.match(appSource,/table:'zfc_team_portal_items'[\s\S]*?applyTeamPortalItemChange/);
+});
+
+test('case save does not report success when the shared Supabase sync fails',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    console={error(){}};
+    AUTH.profile={id:'staff',access_tier:1};
+    window.localStorage={setItem(){}};
+    document.getElementById=id=>({value:({f_event:'GP Test',f_description:'Incident details'})[id]||'',checked:false});
+    let accessMessage='',successMessage='';
+    showAccessNotice=message=>{accessMessage=message;};
+    showSavingToast=()=>{};hideSaveToast=()=>{};
+    showSaveToast=message=>{successMessage=message;};
+    let syncCount=0;
+    persist.caseActivityLog=()=>{throw new Error('case activity must share the case save');};
+    persist.cases=async()=>{syncCount++;SUPABASE.lastSyncError=new Error('network unavailable');};
+    SUPABASE.client={};
+  `,context);
+  await vm.runInContext(`saveCase('',false)`,context);
+  assert.equal(vm.runInContext('DB.cases.length',context),0);
+  assert.equal(vm.runInContext('DB.caseActivityLog.length',context),0);
+  assert.equal(vm.runInContext('syncCount',context),1);
+  assert.match(vm.runInContext('accessMessage',context),/Akte konnte nicht gespeichert werden.*network unavailable/);
+  assert.equal(vm.runInContext('successMessage',context),'');
 });
 
 test('Quick documents offer ready-to-fill request, race report, notice, and review PDFs',()=>{

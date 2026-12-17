@@ -929,6 +929,44 @@ input:focus,select:focus,textarea:focus{border-color:var(--gold);box-shadow:0 0 
   .driver-record .dossier-body{padding:18px;}
 }
 
+/* ---------- Tier-2+ team portal ---------- */
+.team-portal-page{max-width:1180px;margin:0 auto;}
+.team-portal-page>.pagehead p{max-width:720px;margin:8px 0 0;color:var(--grey);font-size:13px;}
+.team-portal-stats{margin-bottom:18px;}
+.team-portal-notice{border-left:3px solid var(--gold);background:rgba(20,20,22,.86);}
+.team-portal-notice strong{color:var(--gold-2);font-size:13px;}
+.team-portal-notice p{margin:5px 0 0;color:var(--grey);font-size:12px;line-height:1.55;}
+.team-portal-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(225px,1fr));gap:14px;}
+.team-portal-card{display:flex;flex-direction:column;min-height:188px;padding:17px;border:1px solid var(--line);border-top:3px solid var(--team-accent,var(--gold));background:linear-gradient(145deg,rgba(28,28,31,.96),rgba(15,15,17,.94));color:var(--white);text-align:left;cursor:pointer;transition:border-color .15s,transform .15s;}
+.team-portal-card:hover{border-color:var(--team-accent,var(--gold));transform:translateY(-2px);}
+.team-portal-card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+.team-portal-mark{display:grid;place-items:center;width:40px;height:40px;border:1px solid var(--team-accent,var(--gold));color:var(--team-accent,var(--gold));font:700 12px var(--mono);}
+.team-portal-card>strong{font-size:17px;}
+.team-portal-card>small{margin-top:2px;color:var(--grey-2);}
+.team-portal-card-metrics{display:flex;gap:12px;margin-top:13px;color:var(--grey);font-size:11px;}
+.team-portal-card-open{margin-top:auto;padding-top:13px;color:var(--gold-2);font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;}
+.team-portal-workspace{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;}
+.team-portal-editor{margin:0;}
+.team-portal-editor>p{margin:0 0 16px;color:var(--grey);font-size:12px;line-height:1.55;}
+.team-portal-editor .field{margin-bottom:11px;}
+.team-portal-editor .actions{gap:8px;}
+.team-portal-confirm{margin:0 0 14px;color:var(--grey);font-size:11px;line-height:1.4;}
+.team-portal-confirm input{accent-color:var(--gold);}
+.team-portal-records{margin-top:18px;}
+.team-portal-record-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+.team-portal-record{min-width:0;padding:14px;border:1px solid var(--line);background:rgba(10,10,11,.48);}
+.team-portal-record-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;}
+.team-portal-record-head .eyebrow{display:block;margin-bottom:4px;color:var(--grey-2);font:9px var(--mono);letter-spacing:1px;text-transform:uppercase;}
+.team-portal-record-head h3{margin:0;color:var(--white);font-size:14px;}
+.team-portal-record>p{margin:9px 0;color:var(--grey);font-size:11px;line-height:1.5;}
+.team-portal-record-notes{margin:8px 0;color:#c5c2bd;font-size:11px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;}
+.team-portal-related{display:block;margin:7px 0;color:var(--gold-2);font-size:10px;}
+.team-portal-record-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);}
+.team-portal-record-foot>small{color:var(--grey-2);font:9px var(--mono);}
+.team-portal-record-foot .actions{gap:6px;justify-content:flex-end;}
+@media(max-width:800px){.team-portal-workspace,.team-portal-record-list{grid-template-columns:1fr;}}
+@media(max-width:640px){.team-portal-record-foot{align-items:flex-start;flex-direction:column;}.team-portal-record-foot .actions{justify-content:flex-start;}.team-portal-page>.pagehead{align-items:flex-start;}}
+
 /* ---------- public league home ---------- */
 .public-home[hidden]{display:none!important;}
 .public-home{position:relative;z-index:2;min-height:100vh;background:#07111b;color:var(--white);overflow:hidden;}
