@@ -209,6 +209,10 @@ test('Archive submission remains editable until a Tier-3 Manager signs and final
   const signatureMigration=fs.readFileSync(require.resolve('../supabase/migrations/20261219010000_case_editing_until_manager_signature.sql'),'utf8');
   assert.match(signatureMigration,/zfc_case_has_signed_submission/);
   assert.match(signatureMigration,/archiveWorkflow.*status.*'archived'/);
+  const archiveHotfix=fs.readFileSync(require.resolve('../supabase/migrations/20261219020000_case_archive_trigger_hotfix.sql'),'utf8');
+  assert.match(archiveHotfix,/create or replace function public\.zfc_validate_case_archive_workflow/);
+  assert.match(archiveHotfix,/actor\.access_role='tier3_manager'/);
+  assert.doesNotMatch(archiveHotfix,/Eingereichte Akten sind bis zum endgültigen Abschluss durch Tier 3 gesperrt/);
   assert.match(schema,/zfc_reject_retired_a1_process/);
   assert.match(schema,/Endgültig archivierte Akten sind unveränderlich/);
   assert.doesNotMatch(schema,/Eingereichte Akten sind bis zum endgültigen Abschluss durch Tier 3 gesperrt/);
@@ -413,6 +417,35 @@ test('Tier 1+ can open regular cases and submit new ones for review or signature
   assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('handoffCalls',context))),[
     ['save','',false],['submit','case-new','signature']
   ]);
+});
+
+test('Every tier can save a new regular case with server-required creator and initial status fields',async()=>{
+  for(const profile of [
+    {id:'tier-1-user',access_tier:1,access_role:'staff'},
+    {id:'tier-2-user',access_tier:2,access_role:'staff'},
+    {id:'manager',access_tier:3,access_role:'tier3_manager'}
+  ]){
+    const context=createAppContext();
+    vm.runInContext(`
+      AUTH.profile=${JSON.stringify(profile)};
+      const formValues={f_event:'GP Test',f_description:'Sachliche Fallbeschreibung'};
+      document.getElementById=id=>({value:formValues[id]||'',checked:false});
+      persist.cases=async()=>{};
+      addCaseActivity=()=>{};
+      showSavingToast=()=>{};
+      showSaveToast=()=>{};
+      go=()=>{};
+    `,context);
+    const caseId=await vm.runInContext(`saveCase('',false)`,context);
+    const created=JSON.parse(JSON.stringify(vm.runInContext(`DB.cases[0]`,context)));
+    assert.ok(caseId);
+    assert.equal(created.createdById,profile.id);
+    assert.equal(created.createdByTier,profile.access_tier);
+    assert.equal(created.status,'Neu');
+    assert.equal(created.decision,'Keine weitere Untersuchung erforderlich');
+    assert.equal(created.penaltyPoints,0);
+    assert.equal(created.processCode,undefined);
+  }
 });
 
 test('Vehicle damage claims are restricted to Tier 3 and document insurance versus team liability',()=>{
