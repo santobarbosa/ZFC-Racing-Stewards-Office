@@ -229,6 +229,27 @@ revoke all on public.zfc_app_state from anon;
 grant select, insert, update on public.zfc_app_state to authenticated;
 
 -- Prüft sensible Aktenänderungen serverseitig; UI-Sichtbarkeit ist keine Berechtigungsgrenze.
+create or replace function public.zfc_case_has_signed_submission(p_case_id text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+	is_signed boolean := false;
+begin
+	if to_regclass('public.zfc_case_submissions') is null then
+		return false;
+	end if;
+	execute 'select exists (
+		select 1 from public.zfc_case_submissions
+		where case_id = $1 and route = ''signature'' and status = ''signed''
+	)' into is_signed using p_case_id;
+	return is_signed;
+end;
+$$;
+revoke all on function public.zfc_case_has_signed_submission(text) from public, anon, authenticated;
+
 create or replace function public.zfc_validate_app_state_tier_workflow()
 returns trigger
 language plpgsql
@@ -266,6 +287,45 @@ begin
 
 	if tg_op = 'UPDATE' then
 		old_state := coalesce(old.state, '{}'::jsonb);
+	end if;
+
+	if tg_op='UPDATE' and exists (
+		select 1
+		from jsonb_array_elements(coalesce(old_state->'cases', '[]'::jsonb)) old_cases(value)
+		where public.zfc_case_has_signed_submission(old_cases.value->>'id')
+			and not exists (
+				select 1
+				from jsonb_array_elements(coalesce(new.state->'cases', '[]'::jsonb)) new_cases(value)
+				where new_cases.value->>'id'=old_cases.value->>'id'
+					and (
+						new_cases.value is not distinct from old_cases.value
+						or (
+							old_cases.value->'archiveWorkflow'->>'status'='submitted'
+							and new_cases.value->'archiveWorkflow'->>'status'='archived'
+							and actor_tier=3
+							and exists (
+								select 1 from public.zfc_user_profiles actor
+								where actor.id=auth.uid() and actor.access_role='tier3_manager'
+							)
+							and public.zfc_case_has_signed_submission(old_cases.value->>'id')
+							and (new_cases.value - array['archiveWorkflow','updatedAt','history'])
+								is not distinct from (old_cases.value - array['archiveWorkflow','updatedAt','history'])
+							and jsonb_typeof(coalesce(old_cases.value->'history','[]'::jsonb))='array'
+							and jsonb_typeof(coalesce(new_cases.value->'history','[]'::jsonb))='array'
+							and jsonb_array_length(coalesce(new_cases.value->'history','[]'::jsonb))
+								=jsonb_array_length(coalesce(old_cases.value->'history','[]'::jsonb))+1
+							and (new_cases.value->'history' #- array[
+								(jsonb_array_length(coalesce(new_cases.value->'history','[]'::jsonb))-1)::text
+							]) is not distinct from coalesce(old_cases.value->'history','[]'::jsonb)
+							and new_cases.value->'history'->(jsonb_array_length(coalesce(new_cases.value->'history','[]'::jsonb))-1)->>'actorId'=auth.uid()::text
+							and (new_cases.value->'history'->(jsonb_array_length(coalesce(new_cases.value->'history','[]'::jsonb))-1)->>'actorTier')::smallint=actor_tier
+							and new_cases.value->'history'->(jsonb_array_length(coalesce(new_cases.value->'history','[]'::jsonb))-1)->>'text'
+								='Akte durch Tier 3 endgültig archiviert.'
+						)
+					)
+			)
+	) then
+		raise exception 'Eine unterschriebene Akte kann nicht mehr geändert oder gelöscht werden.';
 	end if;
 
 	if actor_tier >= 3 then
@@ -675,7 +735,7 @@ create trigger zfc_validate_app_state_tier_workflow
 	for each row execute function public.zfc_validate_app_state_tier_workflow();
 revoke all on function public.zfc_validate_app_state_tier_workflow() from public, anon, authenticated;
 
--- Archive submissions can be finalized directly by Tier 3 without an A1 process.
+-- Archive submissions can be finalized directly after a Tier-3 Manager signature.
 create or replace function public.zfc_validate_case_archive_workflow()
 returns trigger
 language plpgsql
@@ -726,11 +786,6 @@ begin
 		if old_archive->>'status'='archived' and case_item is distinct from old_case then
 			raise exception 'Endgültig archivierte Akten sind unveränderlich.';
 		end if;
-		if old_archive->>'status'='submitted'
-			and (case_item - array['archiveWorkflow','updatedAt'])
-				is distinct from (old_case - array['archiveWorkflow','updatedAt']) then
-			raise exception 'Eingereichte Akten sind bis zum endgültigen Abschluss durch Tier 3 gesperrt.';
-		end if;
 		if old_archive is not distinct from new_archive then continue; end if;
 		if old_case is null or new_archive->>'status' is null or new_archive->>'status' not in ('submitted','archived') then
 			raise exception 'Ungültiger Archivierungsstatus.';
@@ -764,13 +819,18 @@ begin
 		elsif new_archive->>'status'='archived' then
 			if old_archive->>'status' is distinct from 'submitted'
 				or actor_tier<>3
+				or not exists (
+					select 1 from public.zfc_user_profiles actor
+					where actor.id=auth.uid() and actor.access_role='tier3_manager'
+				)
+				or not public.zfc_case_has_signed_submission(case_item->>'id')
 				or last_event->>'action' is distinct from 'archived'
 				or new_archive->>'archivedById' is distinct from auth.uid()::text
 				or (new_archive->>'archivedByTier')::smallint is distinct from 3
 				or new_archive->>'submittedById' is distinct from old_archive->>'submittedById'
 				or new_archive->>'submittedByTier' is distinct from old_archive->>'submittedByTier'
 				or new_archive->>'submittedAt' is distinct from old_archive->>'submittedAt' then
-				raise exception 'Die endgültige Archivierung ist ausschließlich Tier 3 vorbehalten.';
+				raise exception 'Die endgültige Archivierung erfordert die Unterschrift und den Abschluss durch einen Tier-3-Manager.';
 			end if;
 		end if;
 	end loop;
@@ -1377,7 +1437,7 @@ begin
 			and case_item.value->>'id'=p_case_id
 			and case_item.value->'archiveWorkflow'->>'status'='submitted'
 	) then
-		raise exception 'Eingereichte Akten müssen zuerst durch Tier 3 endgültig archiviert werden.';
+		raise exception 'Eingereichte Akten müssen zuerst von einem Tier-3-Manager unterschrieben und endgültig archiviert werden.';
 	end if;
 	if p_document_id is not null and exists (
 		select 1
@@ -1443,7 +1503,7 @@ begin
 		raise exception 'Die Akte wurde in der gemeinsamen Datenbank nicht gefunden.';
 	end if;
 	if case_record->'archiveWorkflow'->>'status'='submitted' then
-		raise exception 'Eingereichte Akten müssen zuerst durch Tier 3 endgültig archiviert werden.';
+		raise exception 'Eingereichte Akten müssen zuerst von einem Tier-3-Manager unterschrieben und endgültig archiviert werden.';
 	end if;
 
 	select coalesce(display_name,email,'Tier 3') into actor_name

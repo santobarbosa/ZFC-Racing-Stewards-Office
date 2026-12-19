@@ -159,10 +159,11 @@ test('Case financial assessments are isolated and restricted to Tier 2 and Tier 
   assert.match(vm.runInContext('accessMessage',context),/nur von Tier 2 und Tier 3/);
 });
 
-test('Archive submission is direct and final archive or deletion is Tier-3-only',async()=>{
+test('Archive submission remains editable until a Tier-3 Manager signs and finalizes',async()=>{
   const context=createAppContext();
   const caseData={id:'case-archive-1',stw:'STW-1',event:'GP Test',category:'Kontakt',status:'Entschieden',archiveWorkflow:{status:'submitted',history:[]}};
-  vm.runInContext(`DB.cases=[${JSON.stringify(caseData)}];DB.caseActivityLog=[];DB.deletedCaseLog=[];AUTH.profile={id:'tier-2',display_name:'Tier 2',access_tier:2};`,context);
+  const signedSubmission={id:'submission-1',case_id:caseData.id,route:'signature',status:'signed',history:[]};
+  vm.runInContext(`DB.cases=[${JSON.stringify(caseData)}];DB.caseSubmissions=[${JSON.stringify(signedSubmission)}];DB.caseActivityLog=[];DB.deletedCaseLog=[];AUTH.profile={id:'tier-2',display_name:'Tier 2',access_tier:2};`,context);
   const archiveHtml=vm.runInContext('pageArchive()',context);
   assert.match(archiveHtml,/STW-1/);
   assert.match(archiveHtml,/Zur Archivierung eingereicht/);
@@ -171,30 +172,46 @@ test('Archive submission is direct and final archive or deletion is Tier-3-only'
   assert.match(vm.runInContext(`document.getElementById('caseTableWrap').innerHTML`,context),/Keine Akten gefunden/);
 
   const tier2Panel=vm.runInContext(`archiveActionPanel(DB.cases[0])`,context);
-  assert.match(tier2Panel,/Endgültiger Abschluss durch Tier 3/);
+  assert.match(tier2Panel,/Tier-3-Manager/);
   assert.doesNotMatch(tier2Panel,/Endgültig archivieren/);
   vm.runInContext(`window.prompt=()=> 'Abschluss geprüft';let accessMessage='';showAccessNotice=message=>{accessMessage=message;};persistCaseMutation=async()=>true;addCaseActivity=()=>{};go=()=>{};`,context);
   await vm.runInContext(`finalizeCaseArchive('case-archive-1')`,context);
-  assert.match(vm.runInContext('accessMessage',context),/Nur Tier 3 darf/);
+  assert.match(vm.runInContext('accessMessage',context),/Tier-3-Manager/);
 
-  vm.runInContext(`AUTH.profile={id:'tier-3',display_name:'Tier 3',access_tier:3};`,context);
+  vm.runInContext(`AUTH.profile={id:'tier-3',display_name:'Tier 3',access_tier:3,access_role:'staff'};`,context);
+  assert.doesNotMatch(vm.runInContext(`archiveActionPanel(DB.cases[0])`,context),/Endgültig archivieren/);
+  await vm.runInContext(`finalizeCaseArchive('case-archive-1')`,context);
+  assert.match(vm.runInContext('accessMessage',context),/Tier-3-Manager/);
+
+  vm.runInContext(`AUTH.profile={id:'manager',display_name:'Tier 3 Manager',access_tier:3,access_role:'tier3_manager'};`,context);
   assert.match(vm.runInContext(`archiveActionPanel(DB.cases[0])`,context),/Endgültig archivieren/);
+  const signedArchiveView=vm.runInContext(`pageCaseForm(DB.cases[0])`,context);
+  assert.match(signedArchiveView,/Unterschrieben/);
+  assert.doesNotMatch(signedArchiveView,/id="f_event"/);
   await vm.runInContext(`finalizeCaseArchive('case-archive-1')`,context);
   assert.equal(vm.runInContext(`DB.cases[0].archiveWorkflow.status`,context),'archived');
   assert.equal(vm.runInContext(`DB.cases[0].archiveWorkflow.archivedByTier`,context),3);
   assert.match(vm.runInContext(`archiveActionPanel(DB.cases[0])`,context),/Akte endgültig löschen/);
   vm.runInContext(`AUTH.profile={id:'tier-2',display_name:'Tier 2',access_tier:2};`,context);
   assert.doesNotMatch(vm.runInContext(`archiveActionPanel(DB.cases[0])`,context),/onclick="deleteCase/);
-  assert.match(vm.runInContext(`pageCaseForm(DB.cases[0])`,context),/Direkter Archivabschluss/);
+  assert.match(vm.runInContext(`pageCaseForm(DB.cases[0])`,context),/Archivabschluss · Tier-3-Manager/);
 
   const caseForm=vm.runInContext(`pageCaseForm({id:'active',status:'Offen',history:[]})`,context);
   assert.match(caseForm,/Akte schliessen &amp; zum Archiv einsenden/);
+  const submittedForm=vm.runInContext(`pageCaseForm(${JSON.stringify({...caseData,id:'case-archive-pending',archiveWorkflow:{status:'submitted',history:[]}})})`,context);
+  assert.match(submittedForm,/Akte bearbeiten/);
+  assert.match(submittedForm,/Zur Unterschrift einsenden/);
+  assert.doesNotMatch(submittedForm,/Akteninhalt<\/h2><span>Schreibgeschützt/);
   const archiveMigration=fs.readFileSync(require.resolve('../supabase/migrations/20261109020000_direct_case_archive_tier3.sql'),'utf8');
   assert.match(archiveMigration,/Eine Akte kann nur einmalig durch Tier 2 oder Tier 3 eingereicht werden/);
   assert.match(archiveMigration,/Die endgültige Archivierung ist ausschließlich Tier 3 vorbehalten/);
   assert.match(archiveMigration,/archivierte Akten darf nur Tier 3 endgültig löschen/);
+  const signatureMigration=fs.readFileSync(require.resolve('../supabase/migrations/20261219010000_case_editing_until_manager_signature.sql'),'utf8');
+  assert.match(signatureMigration,/zfc_case_has_signed_submission/);
+  assert.match(signatureMigration,/archiveWorkflow.*status.*'archived'/);
   assert.match(schema,/zfc_reject_retired_a1_process/);
   assert.match(schema,/Endgültig archivierte Akten sind unveränderlich/);
+  assert.doesNotMatch(schema,/Eingereichte Akten sind bis zum endgültigen Abschluss durch Tier 3 gesperrt/);
 });
 
 test('Tier-3 document and case deletion RPCs exist in the schema and upgrade migration',()=>{
@@ -229,27 +246,21 @@ test('Archive submission refreshes the server status and does not resubmit an al
   assert.equal(vm.runInContext('DB.cases[0].archiveWorkflow.status',context),'submitted');
 });
 
-test('App-state synchronization preserves submitted case fields while allowing archive workflow updates',()=>{
+test('Submitted archive cases remain editable while archived cases stay protected',()=>{
   const context=createAppContext();
-  const remote={cases:[{
-    id:'case-archive-3',
-    description:'Committed details',
-    archiveWorkflow:{status:'submitted',history:[]},
-    activeProcessCodes:[]
-  }]};
-  const proposed={cases:[{
-    id:'case-archive-3',
-    description:'Stale client edit',
-    archiveWorkflow:{status:'submitted',a1Status:'active',history:[{action:'a1_assigned'}]},
-    activeProcessCodes:['A1'],
-    activeProcessHistory:[{processCode:'A1'}]
-  }]};
+  const remote={cases:[
+    {id:'case-submitted',description:'Committed details',archiveWorkflow:{status:'submitted',history:[]}},
+    {id:'case-archived',description:'Final details',archiveWorkflow:{status:'archived',history:[]}}
+  ]};
+  const proposed={cases:[
+    {id:'case-submitted',description:'Edited details',archiveWorkflow:{status:'submitted',history:[]}},
+    {id:'case-archived',description:'Attempted change',archiveWorkflow:{status:'archived',history:[]}}
+  ]};
   const result=JSON.parse(JSON.stringify(vm.runInContext(
-    `protectSubmittedArchiveCases(${JSON.stringify(proposed)},${JSON.stringify(remote)})`,context
+    `protectArchivedCases(${JSON.stringify(proposed)},${JSON.stringify(remote)})`,context
   )));
-  assert.equal(result.cases[0].description,'Committed details');
-  assert.equal(result.cases[0].archiveWorkflow.a1Status,'active');
-  assert.deepEqual(result.cases[0].activeProcessCodes,['A1']);
+  assert.equal(result.cases[0].description,'Edited details');
+  assert.equal(result.cases[1].description,'Final details');
 });
 
 test('Jarves expands short keywords into grounded long drafts with document and style options',()=>{

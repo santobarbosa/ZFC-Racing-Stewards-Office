@@ -284,23 +284,17 @@ function publicShareUrl(){
 function appState(){ return {teams:DB.teams,drivers:DB.drivers,cases:DB.cases,transfers:DB.transfers,esportSetups:DB.esportSetups,marketRequests:DB.marketRequests,caseActivityLog:DB.caseActivityLog,deletedCaseLog:DB.deletedCaseLog}; }
 function cloneState(state){ return state ? JSON.parse(JSON.stringify(state)) : null; }
 function sameState(left,right){ return JSON.stringify(left)===JSON.stringify(right); }
-function protectSubmittedArchiveCases(state,remoteState){
+function protectArchivedCases(state,remoteState){
   if(!state||!Array.isArray(state.cases)||!Array.isArray(remoteState?.cases)) return state;
   const protectedCases=new Map(remoteState.cases
-    .filter(item=>['submitted','archived'].includes(item?.archiveWorkflow?.status))
+    .filter(item=>item?.archiveWorkflow?.status==='archived'||item?.status==='Archiviert')
     .map(item=>[item.id,item]));
   const seen=new Set();
   const cases=state.cases.map(item=>{
     const committed=protectedCases.get(item?.id);
     if(!committed) return item;
     seen.add(item.id);
-    if(committed.archiveWorkflow.status==='archived') return cloneState(committed);
-    const merged=cloneState(committed);
-    for(const key of ['archiveWorkflow','activeProcessCodes','activeProcessHistory','updatedAt']){
-      if(Object.hasOwn(item,key)) merged[key]=cloneState(item[key]);
-      else delete merged[key];
-    }
-    return merged;
+    return cloneState(committed);
   });
   protectedCases.forEach((item,id)=>{ if(!seen.has(id)) cases.push(cloneState(item)); });
   return {...state,cases};
@@ -365,7 +359,7 @@ async function syncAppState(){
     if(latest.error) throw latest.error;
     const localState=appState();
     const nextState=latest.data?.state
-      ? protectSubmittedArchiveCases(mergeState(SUPABASE.baseState,localState,latest.data.state),latest.data.state)
+      ? protectArchivedCases(mergeState(SUPABASE.baseState,localState,latest.data.state),latest.data.state)
       : localState;
     SUPABASE.applyingRemote=true;
     applyRemoteState(nextState);
@@ -491,7 +485,7 @@ async function initSupabase(){
     SUPABASE.channel = SUPABASE.client.channel('zfc-racing-realtime')
       .on('postgres_changes',{event:'*',schema:'public',table:'zfc_app_state'}, payload=>{
         if(!payload.new?.state) return;
-        const merged=protectSubmittedArchiveCases(mergeState(SUPABASE.baseState,appState(),payload.new.state),payload.new.state);
+        const merged=protectArchivedCases(mergeState(SUPABASE.baseState,appState(),payload.new.state),payload.new.state);
         SUPABASE.applyingRemote=true; applyRemoteState(merged); SUPABASE.applyingRemote=false;
         SUPABASE.baseState=cloneState(merged);
         render();
@@ -2641,8 +2635,8 @@ function pageCaseForm(existing){
     stewardChairman:'', steward2:'', steward3:'', history:[]
   };
   const isNew = !existing;
-  if(existing?.archiveWorkflow?.status==='submitted') return pageArchiveCase(existing.id);
-  if(existing&&caseIsInArchive(existing)) return pageArchiveCase(existing.id);
+  if(existing?.archiveWorkflow?.status==='archived'||existing?.status==='Archiviert') return pageArchiveCase(existing.id);
+  if(existing&&caseIsInArchive(existing)&&caseSubmissionFor(existing.id)?.status==='signed') return pageArchiveCase(existing.id);
   const canEditDecision=currentTier()>=2&&!c.processCode;
   const stwDisplay = c.stw || nextStw() + ' (Vorschau)';
   const caseCategories=CATEGORIES.includes(c.category)?CATEGORIES:[c.category,...CATEGORIES];
@@ -2758,10 +2752,17 @@ function pageCaseForm(existing){
 
 function archiveActionPanel(c){
   const finalized=c.archiveWorkflow?.status==='archived'||c.status==='Archiviert';
+  const signed=caseSubmissionFor(c.id)?.status==='signed';
   const control=finalized
     ?currentTier()>=3?`<button class="btn danger" onclick="deleteCase('${escAttr(c.id)}')">Akte endgültig löschen</button>`:'<span class="tag archived">Nur Tier 3 kann endgültig löschen</span>'
-    :currentTier()>=3?`<button class="btn primary" onclick="finalizeCaseArchive('${escAttr(c.id)}')">Endgültig archivieren</button>`:'<span class="tag invest">Endgültiger Abschluss durch Tier 3</span>';
-  return `<div class="panel archive-action-panel"><div><span class="eyebrow">Direkter Archivabschluss · Tier 3</span><strong>${finalized?'Archiviert':'Zur Archivierung eingereicht'}</strong><p>${finalized?'Die Akte ist schreibgeschützt abgelegt. Eine endgültige Löschung bleibt Tier 3 vorbehalten.':'Tier 3 prüft die Einreichung und schließt die Akte direkt ab; ein zusätzlicher Prozess ist nicht erforderlich.'}</p></div><div class="actions">${control}</div></div>`;
+    :isTier3Manager()&&signed?`<button class="btn primary" onclick="finalizeCaseArchive('${escAttr(c.id)}')">Endgültig archivieren</button>`
+    :currentTier()>=3?`<span class="tag invest">${isTier3Manager()?'Unterschrift im Application Center erforderlich':'Abschluss nur durch Tier-3-Manager'}</span>`
+    :`<span class="tag invest">Unterschrift durch Tier-3-Manager erforderlich</span>`;
+  const description=finalized
+    ?'Die Akte ist schreibgeschützt abgelegt. Eine endgültige Löschung bleibt Tier 3 vorbehalten.'
+    :signed?'Die Akte wurde im Application Center unterschrieben und kann durch den Tier-3-Manager endgültig archiviert werden.'
+    :'Die Akte bleibt bis zur Unterschrift im Application Center bearbeitbar. Danach kann nur ein Tier-3-Manager sie endgültig archivieren.';
+  return `<div class="panel archive-action-panel"><div><span class="eyebrow">Archivabschluss · Tier-3-Manager</span><strong>${finalized?'Archiviert':signed?'Unterschrieben':'Zur Archivierung eingereicht'}</strong><p>${description}</p></div><div class="actions">${control}</div></div>`;
 }
 
 /* ============================= CASE DOCUMENTS ============================= */
@@ -3809,10 +3810,6 @@ async function saveCase(id, closeAfter){
     DB.cases.push(c);
   }
   const prevStatus = c.status, prevDecision = c.decision;
-  if(!isNew&&c.archiveWorkflow?.status==='submitted'){
-    showAccessNotice('Diese Akte ist geschlossen und wartet auf den endgültigen Abschluss durch Tier 3.');
-    return;
-  }
   if(!isNew&&v('f_status')==='Archiviert'){
     showAccessNotice('Zum Schließen zuerst „Akte schliessen & zum Archiv einsenden“ verwenden. Die endgültige Archivierung erfolgt durch Tier 3.');
     return;
@@ -3925,7 +3922,7 @@ async function deleteCase(id){
   if(currentTier()<3){ showAccessNotice('Das endgültige Löschen von Akten und Vorgängen ist Tier 3 vorbehalten.'); return; }
   const c=DB.cases.find(item=>item.id===id);
   if(!c) return;
-  if(c.archiveWorkflow?.status==='submitted'){ showAccessNotice('Eingereichte Akten müssen zuerst durch Tier 3 endgültig archiviert werden.'); return; }
+  if(c.archiveWorkflow?.status==='submitted'){ showAccessNotice('Eingereichte Akten müssen zuerst von einem Tier-3-Manager unterschrieben und endgültig archiviert werden.'); return; }
   if(!confirm(`Akte ${c.stw||id}${c.processCode?` · Vorgang ${c.processCode}`:''} endgültig löschen? Zugehörige Dokumente, PDFs und Dokumentverläufe werden ebenfalls unwiderruflich entfernt.`)) return;
   if(!SUPABASE.client){ showAccessNotice('Endgültiges Löschen ist ohne sichere Supabase-Verbindung nicht möglich.'); return; }
   try{
@@ -4003,7 +4000,7 @@ function pageCaseProcessManagement(caseId){
   const canCreate=!archiveSubmitted&&c.archiveWorkflow?.status!=='archived'&&!['Archiviert','Entschieden'].includes(c.status);
   return `<div class="pagehead"><div><div class="eyebrow">Aktenverwaltung · ${esc(c.stw)}</div><h1>Vorgänge verwalten</h1><p>${esc(c.event||'')} · Tier 1 und 2 können auch Tier-3-Prozesse anfragen. Tier 3 prüft die Anfrage und ordnet sie der Akte zu.</p></div><div class="actions"><button class="btn" onclick="go('caseform','${esc(c.id)}')">← Zur Akte</button>${currentTier()>=3?'<button class="btn gold" onclick="go(\'process-reviews\')">Prüfungsübersicht</button>':''}</div></div>
   <section class="panel case-process-management">
-    ${archiveSubmitted?'<div class="note">Diese Akte wurde zur Archivierung eingereicht und wartet auf den endgültigen Abschluss durch Tier 3.</div>':''}
+    ${archiveSubmitted?'<div class="note">Diese Akte wartet auf die Unterschrift im Application Center und den endgültigen Abschluss durch einen Tier-3-Manager.</div>':''}
     <div class="case-process-section-title"><div><span class="eyebrow">Aktive Zuordnungen</span><h2>Vorgänge dieser Akte</h2></div><span class="tag">${active.length} aktiv</span></div>
     <div class="case-process-list">${activeRows}</div>
     ${canCreate?`<form class="case-process-create" onsubmit="requestCaseProcess(event,'${esc(c.id)}')"><div><span class="eyebrow">${currentTier()===3?'Tier 3 · Direktanlage':`Tier ${currentTier()} · Anfrage an Tier 3`}</span><h3>Vorgang hinzufügen</h3><p>${currentTier()===3?'Tier 3 ordnet den Vorgang direkt zu.':'Die Anfrage erscheint gelb markiert in der Akte und wird erst nach Prüfung durch Tier 3 aktiviert.'}</p></div><div class="field"><label for="caseProcessCode">Prozess auswählen</label><select id="caseProcessCode" required><option value="">Prozess auswählen …</option>${available.map(process=>`<option value="${esc(process.code)}">${esc(process.code)} · ${esc(process.title)}${Number(process.minimumTier||1)>currentTier()?` · Tier ${Number(process.minimumTier||1)}`:''}</option>`).join('')}</select></div><div class="field"><label for="caseProcessReason">Auftrag / Begründung</label><textarea id="caseProcessReason" required maxlength="2000" rows="3" placeholder="Warum ist dieser Vorgang für die Akte erforderlich?"></textarea></div><button class="btn primary" type="submit">${currentTier()===3?'Vorgang anlegen':'Prozessanfrage senden'}</button></form>`:'<p class="note">Diese Akte ist abgeschlossen; weitere Vorgänge können nicht hinzugefügt werden.</p>'}
@@ -4071,8 +4068,8 @@ async function submitCaseForReview(caseId,route){
    return;
   }
   const c=DB.cases.find(item=>item.id===caseId);
-  if(!c||c.archiveWorkflow?.status==='submitted'||c.archiveWorkflow?.status==='archived'){
-   showAccessNotice('Diese Akte ist nicht verfügbar oder bereits zur Archivierung eingereicht.');
+  if(!c||c.archiveWorkflow?.status==='archived'||c.status==='Archiviert'){
+   showAccessNotice('Diese Akte ist nicht verfügbar oder bereits endgültig archiviert.');
    return;
   }
   const reason=window.prompt(route==='signature'?'Hinweis zur Unterschrift:':'Hinweis zur Prüfung:','');
@@ -5010,24 +5007,6 @@ async function persistCaseMutation(caseRecord,previous,errorLabel){
     render();
     return true;
   }catch(error){
-    const caseId=caseRecord.id;
-    if(SUPABASE.client&&/Eingereichte Akten sind bis zum Abschluss/.test(error?.message||'')){
-      try{
-        const latest=await SUPABASE.client.from('zfc_app_state').select('state').eq('id',1).maybeSingle();
-        if(latest.error) throw latest.error;
-        if(latest.data?.state){
-          applyRemoteState(latest.data.state);
-          SUPABASE.baseState=cloneState(latest.data.state);
-          if(DB.cases.find(item=>item.id===caseId)?.archiveWorkflow?.status==='submitted'){
-            render();
-            showAccessNotice('Diese Akte wurde bereits zur Archivierung eingereicht und befindet sich im Archiv.');
-            return true;
-          }
-        }
-      }catch(refreshError){
-        console.error('Aktueller Archivstatus konnte nach einem Synchronisationsfehler nicht geladen werden.',refreshError);
-      }
-    }
     const index=DB.cases.findIndex(item=>item.id===caseRecord.id);
     if(index>=0) DB.cases[index]=previous;
     saveKey(KEYS.cases,DB.cases);
@@ -5079,9 +5058,14 @@ async function closeCaseAndSendToArchive(caseId){
   }
 }
 async function finalizeCaseArchive(caseId){
-  if(currentTier()<3){ showAccessNotice('Nur Tier 3 darf eine Akte endgültig archivieren.'); return; }
+  if(!isTier3Manager()){ showAccessNotice('Nur ein Tier-3-Manager darf eine Akte endgültig archivieren.'); return; }
   const c=DB.cases.find(item=>item.id===caseId);
   if(!c||c.archiveWorkflow?.status!=='submitted'){ showAccessNotice('Die Akte wurde nicht zur Archivierung eingereicht.'); return; }
+  const submission=caseSubmissionFor(c.id);
+  if(submission?.status!=='signed'||submission.route!=='signature'){
+    showAccessNotice('Die Akte muss zuerst im Application Center von einem Tier-3-Manager unterschrieben werden.');
+    return;
+  }
   const reason=window.prompt('Abschlussvermerk für die endgültige Archivierung:','Abschlussprüfung durch Tier 3 durchgeführt; Akte wird archiviert.');
   if(reason===null) return;
   if(!reason.trim()){ showAccessNotice('Bitte einen Abschlussvermerk eintragen.'); return; }
@@ -6012,9 +5996,9 @@ function pageArchive(){
   const actions=DB.caseActivityLog.slice().sort((a,b)=>(b.ts||0)-(a.ts||0));
   const deleted=DB.deletedCaseLog.slice().sort((a,b)=>(b.deletedAt||0)-(a.deletedAt||0));
   const rows=list=>list.map(c=>`<button class="archive-case-row" onclick="go('archive','${escAttr(c.id)}')"><span class="archive-case-no">${esc(c.stw||'Ohne Nummer')}</span><span class="archive-case-meta"><b>${esc(c.event||'Ohne Event')}</b><small>${esc(c.category||'Sonstiger Vorfall')} · ${esc(caseDisplayStatus(c))}</small></span><span class="archive-category-dot" style="background:${categoryColor(c.category)}"></span><span class="archive-open">Ansehen →</span></button>`).join('');
-  return `<div class="pagehead"><div><div class="eyebrow">Aktenablage · Tier 2 &amp; Tier 3</div><h1>Aktenarchiv</h1><p>Eingereichte Akten werden direkt von Tier 3 endgültig archiviert.</p></div><div class="actions"><button class="btn" onclick="go('cases')">← Alle Akten</button></div></div>
+  return `<div class="pagehead"><div><div class="eyebrow">Aktenablage · Tier 2 &amp; Tier 3</div><h1>Aktenarchiv</h1><p>Nach der Unterschrift im Application Center archiviert ein Tier-3-Manager die Akte endgültig.</p></div><div class="actions"><button class="btn" onclick="go('cases')">← Alle Akten</button></div></div>
   <div class="grid cols-2 archive-workflow-stats"><div class="stat amber"><div class="n">${pending.length}</div><div class="l">Zur Archivierung eingereicht</div></div><div class="stat green"><div class="n">${archived.length}</div><div class="l">Endgültig archiviert</div></div></div>
-  <div class="panel archive-intro"><h2>Direkter Abschluss <b>ohne Zwischenprozess</b></h2><p>Tier 2 kann eine abgeschlossene Akte einreichen. Die endgültige Archivierung sowie eine spätere endgültige Löschung sind ausschließlich Tier 3 vorbehalten.</p></div>
+  <div class="panel archive-intro"><h2>Abschluss mit <b>Manager-Unterschrift</b></h2><p>Tier 2 kann eine Akte einreichen. Sie bleibt bis zur Unterschrift im Application Center bearbeitbar. Nur ein Tier-3-Manager kann sie danach endgültig archivieren.</p></div>
   <div class="panel"><div class="archive-section-head"><h2>Zur Archivierung eingereicht</h2><span>${pending.length} offen</span></div><div class="archive-case-list">${rows(pending)||'<div class="empty">Keine Akten warten auf den Abschluss durch Tier 3.</div>'}</div></div>
   <div class="panel"><div class="archive-section-head"><h2>Endgültig archiviert</h2><span>${archived.length} abgelegt</span></div><div class="archive-case-list">${rows(archived)||'<div class="empty">Noch keine Akten endgültig archiviert.</div>'}</div></div>
   <div class="archive-log-grid"><section class="panel"><div class="archive-section-head"><h2>Aktionslog</h2><span>Nur ansehen</span></div><div class="archive-log">${actions.map(item=>`<div class="archive-log-row"><span class="archive-log-mark" style="background:${categoryColor(item.category)}"></span><div><b>${esc(item.stw)}</b><span>${esc(item.action)}</span><small>${fmtDateTime(item.ts)} · ${esc(item.category)}</small></div></div>`).join('')||'<div class="empty">Noch keine Aktionen protokolliert.</div>'}</div></section><section class="panel"><div class="archive-section-head"><h2>Gelöschte Akten</h2><span>Nur ansehen</span></div><div class="archive-log">${deleted.map(item=>`<div class="archive-log-row deleted"><span class="archive-log-mark"></span><div><b>${esc(item.stw||'Unbekannte Akte')}</b><span>Akte endgültig gelöscht</span><small>${fmtDateTime(item.deletedAt)} · ${esc(item.event||'Ohne Event')} · ${esc(item.deletedByName||'Tier 3')} · Tier ${esc(item.deletedByTier||3)}</small></div></div>`).join('')||'<div class="empty">Keine gelöschten Akten protokolliert.</div>'}</div></section></div>`;
@@ -6024,10 +6008,11 @@ function pageArchiveCase(id){
   if(!c||!caseIsInArchive(c)) return `<div class="pagehead"><div><div class="eyebrow">Aktenarchiv</div><h1>Akte nicht gefunden</h1></div><button class="btn" onclick="go('archive')">← Zum Archiv</button></div><div class="empty">Diese Akte wurde noch nicht zur Archivierung eingereicht.</div>`;
   const submitted=c.archiveWorkflow?.status==='submitted';
   const finalized=c.archiveWorkflow?.status==='archived'||c.status==='Archiviert';
+  const signed=caseSubmissionFor(c.id)?.status==='signed';
   const driver=driverById(c.driverInvolved), affected=driverById(c.driverAffected);
-  const heading=`<div class="pagehead"><div><div class="eyebrow">Aktenarchiv · ${finalized?'Endgültig abgelegt':'Tier-3-Abschluss ausstehend'}</div><h1>${esc(c.stw||'Akte')}</h1></div><div class="actions"><button class="btn" onclick="go('archive')">← Zum Archiv</button></div></div>`;
+  const heading=`<div class="pagehead"><div><div class="eyebrow">Aktenarchiv · ${finalized?'Endgültig abgelegt':submitted?(signed?'Unterschrieben':'Unterschrift ausstehend'):'Tier-3-Abschluss ausstehend'}</div><h1>${esc(c.stw||'Akte')}</h1></div><div class="actions">${submitted&&!signed&&currentTier()>=1?`<button class="btn primary" onclick="go('caseform','${escAttr(c.id)}')">Akte bearbeiten</button>`:''}<button class="btn" onclick="go('archive')">← Zum Archiv</button></div></div>`;
   const status=`<div class="panel archive-readonly-head"><div><span class="archive-case-no">${esc(c.stw||'—')}</span><h2>${esc(c.event||'Ohne Event')}</h2></div><span class="tag ${finalized?'archived':'invest'}">${finalized?'Archiviert':caseDisplayStatus(c)}</span></div>`;
-  const detail=`<div class="panel"><div class="archive-section-head"><h2>Akteninhalt</h2><span>Schreibgeschützt</span></div>
+  const detail=`<div class="panel"><div class="archive-section-head"><h2>Akteninhalt</h2><span>${submitted&&!signed?'Bearbeitung bis zur Unterschrift möglich':'Schreibgeschützt'}</span></div>
     <div class="grid cols-3">${archiveField('Saison',c.season)}${archiveField('Session',c.sessionType)}${archiveField('Zeitpunkt',c.incidentLap)}${archiveField('Kategorie',c.category)}${archiveField('Meldung durch',c.reportedBy)}${archiveField('Angelegt am',fmtDateTime(c.createdAt))}${archiveField('Zur Archivierung eingereicht',fmtDateTime(c.archiveWorkflow?.submittedAt))}</div>
     <div class="sectiontitle">Beteiligte</div><div class="grid cols-2">${archiveField('Beschuldigtes Team',teamById(c.teamInvolved)?.name)}${archiveField('Betroffener Fahrer',driverName(driver))}${archiveField('Geschädigtes Team',teamById(c.teamAffected)?.name)}${archiveField('Geschädigter Fahrer',driverName(affected))}</div>
     <div class="sectiontitle">Sachverhalt</div>${archiveField('Beschreibung des Vorfalls',c.description,true)}<div class="grid cols-2">${archiveField('Beweismittel',c.evidenceLink)}${archiveField('Anhörung',c.hearingHeld?'Durchgeführt':'Nicht dokumentiert')}</div>${archiveField('Untersuchung / Anmerkungen',c.investigationNotes,true)}<div class="grid cols-2">${archiveField('Regelverstoß',c.regulationBreach)}${archiveField('Präzedenzfall',c.precedent)}</div>
