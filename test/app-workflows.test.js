@@ -358,14 +358,27 @@ test('Case review handoff exposes review and signature routes and gates the comp
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'case-1',status:'Entschieden'})`,context),false);
   vm.runInContext(`DB.caseSubmissions[0].status='signed';`,context);
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'case-1',status:'Offen'})`,context),true);
+  const signedPanel=vm.runInContext(`caseSubmissionPanel({id:'case-1'})`,context);
+  assert.match(signedPanel,/Unterschrieben/);
+  assert.doesNotMatch(signedPanel,/Zur Unterschrift einsenden/);
 });
 
-test('Tier 3 Application Center offers assignment, return, approval, and signature actions',()=>{
+test('Tier 3 Application Center offers assignment, return, approval, and manager-only signature actions',async()=>{
   const context=createAppContext();
-  vm.runInContext(`AUTH.profile={id:'manager',display_name:'Manager',access_tier:3};CASE_REVIEW.profilesLoaded=true;DB.caseReviewProfiles=[{id:'staff-1',display_name:'Mitarbeiter',email:'staff@example.test',access_tier:1}];DB.cases=[{id:'case-1',stw:'STW-1',event:'GP Test',description:'Case summary'}];DB.caseSubmissions=[{id:'sub-1',case_id:'case-1',route:'signature',status:'awaiting_signature',requested_by:'staff-1',requested_by_name:'Mitarbeiter',created_at:'2026-12-15T10:00:00Z',history:[]}];`,context);
+  vm.runInContext(`AUTH.profile={id:'manager',display_name:'Manager',access_tier:3,access_role:'tier3_manager'};CASE_REVIEW.profilesLoaded=true;DB.caseReviewProfiles=[{id:'staff-1',display_name:'Mitarbeiter',email:'staff@example.test',access_tier:1}];DB.cases=[{id:'case-1',stw:'STW-1',event:'GP Test',description:'Case summary'}];DB.caseSubmissions=[{id:'sub-1',case_id:'case-1',route:'signature',status:'awaiting_signature',requested_by:'staff-1',requested_by_name:'Mitarbeiter',created_at:'2026-12-15T10:00:00Z',history:[]}];`,context);
   const page=vm.runInContext('pageCaseReviewCenter()',context);
   for(const action of ['Akte öffnen / bearbeiten','Übernehmen','An Einreicher zurückgeben','Weiterleiten','Unterschrift dokumentieren']) assert.ok(page.includes(action));
   assert.match(page,/Mitarbeiter · Tier 1/);
+  vm.runInContext(`AUTH.profile={id:'tier3',display_name:'Tier 3',access_tier:3,access_role:'staff'};`,context);
+  assert.doesNotMatch(vm.runInContext('pageCaseReviewCenter()',context),/Unterschrift dokumentieren/);
+  assert.match(vm.runInContext('pageCaseReviewCenter()',context),/Finale Unterschrift nur durch Tier 3 Manager/);
+  vm.runInContext(`SUPABASE.client={};document.getElementById=()=>null;window.alert=message=>{lastAccessNotice=message};window.prompt=()=>{throw new Error('Signature action must be blocked before prompting')};`,context);
+  await vm.runInContext(`actOnCaseSubmission('sub-1','sign')`,context);
+  assert.match(vm.runInContext('lastAccessNotice',context),/ausschließlich Tier-3-Managern/);
+  vm.runInContext(`AUTH.profile={id:'manager',display_name:'Manager',access_tier:3,access_role:'tier3_manager'};DB.caseSubmissions[0].status='signed';DB.caseSubmissions[0].history=[{actorName:'Manager',ts:'2026-12-15T12:00:00Z'}];`,context);
+  assert.match(vm.runInContext('pageCaseReviewCenter()',context),/Abgeschlossene Unterschriften[\s\S]*Unterschrieben von Manager/);
+  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261219000000_case_access_and_manager_signature.sql'),'utf8');
+  assert.match(migration,/actor\.access_role='tier3_manager'/);
 });
 
 test('A complete case PDF remains unavailable until approval',()=>{
@@ -376,9 +389,12 @@ test('A complete case PDF remains unavailable until approval',()=>{
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'legacy',status:'Entschieden'})`,context),true);
 });
 
-test('New steward cases can be saved before being sent for review or signature',async()=>{
+test('Tier 1+ can open regular cases and submit new ones for review or signature',async()=>{
   const context=createAppContext();
-  vm.runInContext(`AUTH.profile={id:'tier-2',access_tier:2};let handoffCalls=[];saveCase=async(...args)=>{handoffCalls.push(['save',...args]);return 'case-new';};submitCaseForReview=async(...args)=>handoffCalls.push(['submit',...args]);`,context);
+  vm.runInContext(`AUTH.profile={id:'tier-1',access_tier:1};let handoffCalls=[];saveCase=async(...args)=>{handoffCalls.push(['save',...args]);return 'case-new';};submitCaseForReview=async(...args)=>handoffCalls.push(['submit',...args]);`,context);
+  assert.equal(vm.runInContext(`canAccessPage('caseform')`,context),true);
+  assert.equal(vm.runInContext(`documentCanCreate({id:'case-1',caseType:'steward'},'',null)`,context),true);
+  assert.match(vm.runInContext('pageCaseList()',context),/\+ Neue Akte/);
   const form=vm.runInContext('pageCaseForm(null)',context);
   assert.match(form,/Speichern &amp; zur Prüfung einsenden/);
   assert.match(form,/Speichern &amp; zur Unterschrift einsenden/);
@@ -400,7 +416,7 @@ test('Vehicle damage claims are restricted to Tier 3 and document insurance vers
   assert.match(vm.runInContext(`damageClaimWorkflowGuide()`,context),/Extern abrechnen/);
 });
 
-test('Team portals are visible from Tier 2 and expose six insurance options plus team workflows',()=>{
+test('Team portal insurance data is Tier-3-only while other workflows remain Tier-2+',()=>{
   const context=createAppContext();
   vm.runInContext(`AUTH.profile={id:'tier-1',access_tier:1};`,context);
   assert.equal(vm.runInContext(`canAccessPage('team-portals')`,context),false);
@@ -416,20 +432,25 @@ test('Team portals are visible from Tier 2 and expose six insurance options plus
   assert.equal(vm.runInContext(`canAccessPage('team-portals')`,context),true);
   assert.equal(vm.runInContext(`TEAM_PORTAL_INSURANCE_TYPES.length`,context),6);
   const overview=vm.runInContext(`pageTeamPortals()`,context);
-  assert.match(overview,/Aktiv dokumentierte Policen/);
+  assert.doesNotMatch(overview,/Aktiv dokumentierte Policen/);
   assert.match(overview,/Team A/);
   const portal=vm.runInContext(`pageTeamPortal('team-a')`,context);
-  for(const label of ['Police hinterlegen','Fahrervertrag hinterlegen','Ersatzfahrer melden','Anfrage \\/ Unterlage','Mit Schadenmeldung verknüpfen','Formular-PDFs']){
+  for(const label of ['Fahrervertrag hinterlegen','Ersatzfahrer melden','Anfrage \\/ Unterlage']){
     assert.match(portal,new RegExp(label));
   }
-  assert.match(portal,/ZFC-SCH-1/);
-  assert.match(portal,/extern abgeschlossen und bestätigt/);
+  for(const label of ['Police hinterlegen','Mit Schadenmeldung verknüpfen','Formular-PDFs','ZFC-SCH-1']){
+    assert.doesNotMatch(portal,new RegExp(label));
+  }
+  vm.runInContext(`AUTH.profile={id:'manager',access_tier:3,access_role:'tier3_manager'};TEAM_PORTAL.claimsForTeamId='team-a';`,context);
+  const managerPortal=vm.runInContext(`pageTeamPortal('team-a')`,context);
+  assert.match(managerPortal,/Police hinterlegen/);
+  assert.match(managerPortal,/extern abgeschlossen und bestätigt/);
 });
 
 test('Team insurance PDFs are labeled as non-binding templates and preserve linked claims',()=>{
   const context=createAppContext();
   vm.runInContext(`
-    AUTH.profile={id:'tier-2',access_tier:2};
+    AUTH.profile={id:'tier-3',access_tier:3,access_role:'staff'};
     DB.teams=[{id:'team-a',name:'Team A'}];
     TEAM_PORTAL.claimOptions=[{id:'claim-a',claim_number:'ZFC-SCH-1',status:'review',event_name:'GP Test'}];
     TEAM_PORTAL.items=[{id:'policy-a',team_id:'team-a',item_type:'insurance',status:'requested',claim_id:'claim-a',updated_at:'2026-12-17T10:00:00Z',data:{policy_type:'vehicle_damage',contract_number:'POL-42',notes:'Werkstattdeckung'}}];
@@ -530,18 +551,18 @@ test('Vehicle damage claim storage is restricted by RLS and stamps the Tier-3 ac
   assert.match(appSource,/table:'zfc_vehicle_damage_claims'[\s\S]*?applyVehicleDamageClaimChange/);
 });
 
-test('Team portal storage is Tier-2 protected and claim references reveal only team-specific summaries',()=>{
-  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261218000000_team_portal_insurance.sql'),'utf8');
-  for(const sql of [schema,migration]){
-    assert.match(sql,/create table if not exists public\.zfc_team_portal_items/);
-    assert.match(sql,/create policy zfc_team_portal_items_tier2_all[\s\S]*?public\.zfc_current_tier\(\) >= 2/);
-    assert.match(sql,/Teamportale dürfen nur ab Tier 2 bearbeitet werden/);
-    assert.match(sql,/references public\.zfc_vehicle_damage_claims\(id\) on delete restrict/);
-    assert.match(sql,/zfc_team_portal_damage_claim_options/);
-    assert.match(sql,/public\.zfc_current_tier\(\) < 2 or auth\.uid\(\) is null/);
-    assert.match(sql,/vehicle_damage','third_party_liability','driver_accident','equipment','event_cancellation','legal_protection/);
-  }
-  assert.match(migration,/tablename='zfc_team_portal_items'/);
+test('Team portal insurance data is protected by Tier-3 RLS and claim references reveal only team-specific summaries',()=>{
+  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261219000000_case_access_and_manager_signature.sql'),'utf8');
+  assert.match(schema,/create table if not exists public\.zfc_team_portal_items/);
+  assert.match(schema,/create policy zfc_team_portal_items_read[\s\S]*?public\.zfc_current_tier\(\) >= 3[\s\S]*?item_type <> 'insurance'/);
+  assert.match(schema,/Teamportale dürfen nur ab Tier 2 bearbeitet werden/);
+  assert.match(schema,/references public\.zfc_vehicle_damage_claims\(id\) on delete restrict/);
+  assert.match(schema,/zfc_team_portal_damage_claim_options/);
+  assert.match(schema,/public\.zfc_current_tier\(\) < 3 or auth\.uid\(\) is null/);
+  assert.match(schema,/vehicle_damage','third_party_liability','driver_accident','equipment','event_cancellation','legal_protection/);
+  assert.match(migration,/create policy zfc_team_portal_items_read[\s\S]*?public\.zfc_current_tier\(\) >= 3[\s\S]*?item_type <> 'insurance'/);
+  assert.match(migration,/new\.item_type='insurance' and actor_tier < 3/);
+  assert.match(migration,/access_role='tier3_manager'/);
   assert.match(appSource,/table:'zfc_team_portal_items'[\s\S]*?applyTeamPortalItemChange/);
 });
 

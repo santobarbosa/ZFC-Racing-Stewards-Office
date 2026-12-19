@@ -855,6 +855,7 @@ const PROCESS_REQUIRED_FIELDS={
   esport:['team','goal']
 };
 function currentTier(){ return Number(AUTH.profile?.access_tier||0); }
+function isTier3Manager(){ return currentTier()>=3&&AUTH.profile?.access_role==='tier3_manager'; }
 function isCeoProfile(){ return currentTier()===3&&String(AUTH.profile?.position||'').trim().toLowerCase()==='ceo'; }
 function processRequiredTier(code){
   return Number(findProcess(code)?.minimumTier||3);
@@ -1027,7 +1028,7 @@ function caseSubmissionPanel(c){
   const terminal=['approved','signed'].includes(submission?.status);
   const active=Boolean(submission&&!terminal);
   const editable=active&&['returned','forwarded'].includes(submission.status)&&submission.assigned_to===actorId;
-  const canSubmit=active?editable:!submission||terminal;
+  const canSubmit=active?editable:!submission;
   const history=Array.isArray(submission?.history)?submission.history:[];
   return `<section class="panel case-submission-panel"><div class="case-submission-heading"><div><span class="eyebrow">Prüfung &amp; Unterschrift</span><h2>Aktenübergabe</h2></div><span class="tag ${terminal?'decided':active?'invest':'open'}">${esc(caseSubmissionStatusLabel(submission?.status))}</span></div>
     ${submission?`<p>${submission.route==='signature'?'Unterschriftsweg':'Prüfweg'} · Eingereicht von ${esc(submission.requested_by_name||'Mitarbeitenden')} · ${fmtDateTime(submission.updated_at||submission.created_at)}${submission.assigned_to_name?` · Zuständig: ${esc(submission.assigned_to_name)}`:''}</p>${submission.review_note?`<p class="note"><strong>Tier-3-Vermerk:</strong> ${esc(submission.review_note)}</p>`:''}${history.length?`<details><summary>Übergabeverlauf</summary><ol>${history.slice().reverse().map(item=>`<li>${fmtDateTime(item.ts)} · ${esc(item.actorName||'—')} · ${esc(item.actionLabel||item.action)} — ${esc(item.reason||'')}</li>`).join('')}</ol></details>`:''}`:'<p>Reiche die Akte zur fachlichen Prüfung oder zur Unterschrift im Tier-3 Application Center ein.</p>'}
@@ -1537,7 +1538,7 @@ function pageProcessForm(code){
   return `<div class="pagehead"><div><div class="eyebrow">Vorgangsanlage · ${esc(process.code)}</div><h1>${esc(process.title)}</h1><p>${esc(process.summary)}</p></div><div class="actions"><button class="btn" onclick="go('process-detail','${esc(process.code)}')">← Prozessdetails</button></div></div>
     <form class="panel process-create-form" onsubmit="submitProcessCase(event,'${esc(process.code)}')">
       <div class="process-form-intro"><span class="process-catalog-code">${esc(process.code)}</span><div><h2>Vorgangsdaten erfassen</h2><p>Bitte fülle die Pflichtangaben aus. Der Vorgang wird mit einer neuen STW-Aktennummer gespeichert.</p></div></div>
-      <fieldset class="process-kind-picker"><legend>Art des Vorgangs *</legend><p>Wähle eine Option aus. Die Auswahl ist eindeutig, es kann nur eine Art markiert werden.</p><div class="process-kind-options"><label class="process-kind-option"><input type="checkbox" name="caseType" value="steward" required onchange="setProcessType(this)"><span><strong>Steward-Fall</strong><small>Der Bereich zum Anlegen von Prozessdokumenten bleibt geschlossen.</small></span></label><label class="process-kind-option"><input type="checkbox" name="caseType" value="force" onchange="setProcessType(this)"><span><strong>Force-Vorgang</strong><small>In der Akte wird der zusätzliche Dokumentenbereich geöffnet.</small></span></label></div></fieldset>
+      <fieldset class="process-kind-picker"><legend>Art des Vorgangs *</legend><p>Wähle eine Option aus. Die Auswahl ist eindeutig, es kann nur eine Art markiert werden.</p><div class="process-kind-options"><label class="process-kind-option"><input type="checkbox" name="caseType" value="steward" required onchange="setProcessType(this)"><span><strong>Steward-Fall</strong><small>Dokumente können von Tier 1 und höher angelegt werden; Entscheidungen bleiben unabhängig prüfpflichtig.</small></span></label><label class="process-kind-option"><input type="checkbox" name="caseType" value="force" onchange="setProcessType(this)"><span><strong>Force-Vorgang</strong><small>In der Akte wird der zusätzliche Dokumentenbereich geöffnet.</small></span></label></div></fieldset>
       <div class="grid cols-2"><div class="field"><label for="pf_event">${process.group==='race'?'Rennen / Veranstaltung':'Vorgangsbereich / Event'} *</label><input id="pf_event" name="event" required maxlength="160" placeholder="z. B. GP Monaco / Saison 2026"></div><div class="field"><label for="pf_priority">Priorität</label><select id="pf_priority" name="priority"><option>Normal</option><option>Wichtig</option><option>Dringend</option></select></div></div>
       <div class="grid cols-2">${fields.map(field=>{const required=PROCESS_REQUIRED_FIELDS[process.group].includes(field.name);return `<div class="field"><label for="pf_${field.name}">${esc(field.label)}${required?' *':''}</label><input id="pf_${field.name}" name="${field.name}" type="text" maxlength="500" placeholder="${esc(field.placeholder)}" ${required?'required':''}></div>`;}).join('')}</div>
       <div class="field"><label for="pf_summary">Sachverhalt / Auftrag / Kurzbeschreibung *</label><textarea id="pf_summary" name="summary" rows="5" required maxlength="5000" placeholder="Beschreibe den Anlass und was im Vorgang bearbeitet werden soll."></textarea></div>
@@ -3776,7 +3777,11 @@ async function saveCase(id, closeAfter){
   const isNew = !c;
   const actorId=AUTH.profile?.id||AUTH.session?.user?.id||'';
   const submission=isNew?null:caseSubmissionFor(c.id);
-  if(submission&&currentTier()<3&&!['approved','signed'].includes(submission.status)){
+  if(submission?.status==='signed'){
+    showAccessNotice('Diese Akte wurde durch einen Tier-3-Manager unterschrieben und ist finalisiert.');
+    return;
+  }
+  if(submission&&currentTier()<3&&submission.status!=='approved'){
     const assignedForCorrection=['returned','forwarded'].includes(submission.status)&&submission.assigned_to===actorId;
     if(!assignedForCorrection){
       showAccessNotice('Diese Akte wird gerade geprüft oder ist einer anderen Person zugewiesen. Änderungen sind erst nach Rückgabe oder Weiterleitung möglich.');
@@ -4044,13 +4049,21 @@ function pageCaseReviewCenter(){
   const pending=DB.caseSubmissions
    .filter(item=>!['approved','signed'].includes(item.status))
    .sort((a,b)=>new Date(b.updated_at||b.created_at||0)-new Date(a.updated_at||a.created_at||0));
+  const signed=DB.caseSubmissions.filter(item=>item.status==='signed')
+   .sort((a,b)=>new Date(b.updated_at||b.created_at||0)-new Date(a.updated_at||a.created_at||0));
   const cards=pending.map(item=>{
    const c=DB.cases.find(entry=>entry.id===item.case_id);
    if(!c) return '';
    const targetOptions=DB.caseReviewProfiles.map(profile=>`<option value="${esc(profile.id)}">${esc(profile.display_name||profile.email)} · Tier ${Number(profile.access_tier)}</option>`).join('');
-   return `<article class="panel case-review-card"><div class="case-review-card-head"><div><span class="eyebrow">${item.route==='signature'?'Unterschriftsanfrage':'Prüfanfrage'} · ${esc(caseSubmissionStatusLabel(item.status))}</span><h2>${esc(c.stw||'Akte')} · ${esc(c.event||'Ohne Event')}</h2></div><span class="process-catalog-code">${esc(c.processCode||'AKTE')}</span></div><p>${esc(c.processTitle||c.description||'')}</p><div class="case-review-meta"><span>Eingereicht von ${esc(item.requested_by_name||'Mitarbeitenden')}</span><span>${fmtDateTime(item.created_at)}</span><span>Zuständig: ${esc(item.assigned_to_name||'Noch nicht zugewiesen')}</span></div>${item.review_note?`<p class="note">${esc(item.review_note)}</p>`:''}<div class="field"><label for="case-review-target-${esc(item.id)}">An Mitarbeitende weiterleiten</label><select id="case-review-target-${esc(item.id)}"><option value="">Mitarbeitende auswählen …</option>${targetOptions}</select></div><div class="actions"><button class="btn" onclick="go('caseform','${esc(c.id)}')">Akte öffnen / bearbeiten</button><button class="btn primary" onclick="actOnCaseSubmission('${esc(item.id)}','take')">Übernehmen</button><button class="btn" onclick="actOnCaseSubmission('${esc(item.id)}','return')">An Einreicher zurückgeben</button><button class="btn gold" onclick="actOnCaseSubmission('${esc(item.id)}','forward')">Weiterleiten</button>${item.route==='signature'?`<button class="btn primary" onclick="actOnCaseSubmission('${esc(item.id)}','sign')">Unterschrift dokumentieren</button>`:`<button class="btn primary" onclick="actOnCaseSubmission('${esc(item.id)}','approve')">Prüfung freigeben</button>`}</div></article>`;
+   return `<article class="panel case-review-card"><div class="case-review-card-head"><div><span class="eyebrow">${item.route==='signature'?'Unterschriftsanfrage':'Prüfanfrage'} · ${esc(caseSubmissionStatusLabel(item.status))}</span><h2>${esc(c.stw||'Akte')} · ${esc(c.event||'Ohne Event')}</h2></div><span class="process-catalog-code">${esc(c.processCode||'AKTE')}</span></div><p>${esc(c.processTitle||c.description||'')}</p><div class="case-review-meta"><span>Eingereicht von ${esc(item.requested_by_name||'Mitarbeitenden')}</span><span>${fmtDateTime(item.created_at)}</span><span>Zuständig: ${esc(item.assigned_to_name||'Noch nicht zugewiesen')}</span></div>${item.review_note?`<p class="note">${esc(item.review_note)}</p>`:''}<div class="field"><label for="case-review-target-${esc(item.id)}">An Mitarbeitende weiterleiten</label><select id="case-review-target-${esc(item.id)}"><option value="">Mitarbeitende auswählen …</option>${targetOptions}</select></div><div class="actions"><button class="btn" onclick="go('caseform','${esc(c.id)}')">Akte öffnen / bearbeiten</button><button class="btn primary" onclick="actOnCaseSubmission('${esc(item.id)}','take')">Übernehmen</button><button class="btn" onclick="actOnCaseSubmission('${esc(item.id)}','return')">An Einreicher zurückgeben</button><button class="btn gold" onclick="actOnCaseSubmission('${esc(item.id)}','forward')">Weiterleiten</button>${item.route==='signature'?isTier3Manager()?`<button class="btn primary" onclick="actOnCaseSubmission('${esc(item.id)}','sign')">Unterschrift dokumentieren</button>`:'<span class="note">Finale Unterschrift nur durch Tier 3 Manager</span>':`<button class="btn primary" onclick="actOnCaseSubmission('${esc(item.id)}','approve')">Prüfung freigeben</button>`}</div></article>`;
   }).join('');
-  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 · Application Center</div><h1>Akten <b>prüfen &amp; unterzeichnen</b></h1><p>Hier erscheinen Akten, die Mitarbeitende zur Prüfung oder Unterschrift eingereicht haben. Übernimm sie, bearbeite sie, gib sie zurück oder weise sie gezielt weiter.</p></div><span class="tier-office-badge">TIER 3</span></div>${CASE_REVIEW.profilesError?`<p class="error">${esc(CASE_REVIEW.profilesError)}</p>`:''}${CASE_REVIEW.profilesLoading?'<div class="panel">Mitarbeitendenliste wird geladen …</div>':''}<section class="case-review-queue">${cards||'<div class="panel empty"><b>Keine offenen Aktenübergaben.</b><p>Eingereichte Prüf- und Unterschriftsanfragen erscheinen hier.</p></div>'}</section>`;
+  const signedCards=signed.map(item=>{
+   const c=DB.cases.find(entry=>entry.id===item.case_id);
+   if(!c) return '';
+   const signoff=(item.history||[]).slice(-1)[0]||{};
+   return `<article class="panel case-review-card"><div class="case-review-card-head"><div><span class="eyebrow">Unterschriftsanfrage · ${esc(caseSubmissionStatusLabel(item.status))}</span><h2>${esc(c.stw||'Akte')} · ${esc(c.event||'Ohne Event')}</h2></div><span class="tag decided">Unterschrieben</span></div><div class="case-review-meta"><span>Eingereicht von ${esc(item.requested_by_name||'Mitarbeitenden')}</span><span>Unterschrieben von ${esc(signoff.actorName||'Tier-3-Manager')}</span><span>${fmtDateTime(signoff.ts||item.updated_at||item.created_at)}</span></div><button class="btn" onclick="go('caseform','${esc(c.id)}')">Unterschriebene Akte öffnen</button></article>`;
+  }).join('');
+  return `<div class="pagehead"><div><div class="eyebrow">Tier 3 · Application Center</div><h1>Akten <b>prüfen &amp; unterzeichnen</b></h1><p>Hier erscheinen Akten, die Mitarbeitende zur Prüfung oder Unterschrift eingereicht haben. Übernimm sie, bearbeite sie, gib sie zurück oder weise sie gezielt weiter.</p></div><span class="tier-office-badge">TIER 3</span></div>${CASE_REVIEW.profilesError?`<p class="error">${esc(CASE_REVIEW.profilesError)}</p>`:''}${CASE_REVIEW.profilesLoading?'<div class="panel">Mitarbeitendenliste wird geladen …</div>':''}<section class="case-review-queue">${cards||'<div class="panel empty"><b>Keine offenen Aktenübergaben.</b><p>Eingereichte Prüf- und Unterschriftsanfragen erscheinen hier.</p></div>'}</section>${signedCards?`<section class="case-review-queue"><div class="sectiontitle">Abgeschlossene Unterschriften</div>${signedCards}</section>`:''}`;
 }
 async function submitCaseForReview(caseId,route){
   if(!SUPABASE.client||currentTier()<1||!['review','signature'].includes(route)){
@@ -4103,6 +4116,10 @@ async function actOnCaseSubmission(submissionId,action){
   const submission=DB.caseSubmissions.find(item=>item.id===submissionId);
   const c=DB.cases.find(item=>item.id===submission?.case_id);
   if(!submission||!c||['approved','signed'].includes(submission.status)){ showAccessNotice('Diese Aktenübergabe ist nicht mehr offen.'); return; }
+  if(action==='sign'&&(!isTier3Manager()||submission.route!=='signature')){
+   showAccessNotice('Die finale Unterschrift ist ausschließlich Tier-3-Managern für Unterschriftsanfragen vorbehalten.');
+   return;
+  }
   let status='',target=null,reason='';
   if(action==='take'){ status='in_progress';target=AUTH.profile;reason='Tier 3 hat die Bearbeitung übernommen.'; }
   else if(action==='return'){ status='returned';target=DB.caseReviewProfiles.find(item=>item.id===submission.requested_by);reason=window.prompt('Korrektur- oder Ergänzungsauftrag an den Einreicher:','')?.trim()||''; }
@@ -4470,7 +4487,7 @@ async function loadTeamPortalData(teamId=''){
       }
     })());
   }
-  if(teamId&&TEAM_PORTAL.claimsForTeamId!==teamId&&!TEAM_PORTAL.claimsLoading){
+  if(currentTier()>=3&&teamId&&TEAM_PORTAL.claimsForTeamId!==teamId&&!TEAM_PORTAL.claimsLoading){
     TEAM_PORTAL.claimsLoading=true;
     TEAM_PORTAL.claimsError='';
     TEAM_PORTAL.claimsForTeamId=teamId;
@@ -4507,6 +4524,10 @@ function applyTeamPortalItemChange(payload){
   const row=payload.new||payload.old;
   if(!row?.id) return;
   const index=TEAM_PORTAL.items.findIndex(item=>item.id===row.id);
+  if(currentTier()<3&&row.item_type==='insurance'){
+    if(index>=0) TEAM_PORTAL.items.splice(index,1);
+    return;
+  }
   if(payload.eventType==='DELETE'){
     if(index>=0) TEAM_PORTAL.items.splice(index,1);
   }else if(index<0||Date.parse(row.updated_at||0)>=Date.parse(TEAM_PORTAL.items[index].updated_at||0)){
@@ -4543,23 +4564,24 @@ function pageTeamPortals(){
   if(!TEAM_PORTAL.loaded&&!TEAM_PORTAL.loading&&!TEAM_PORTAL.error) loadTeamPortalData();
   if(TEAM_PORTAL.loading) return '<div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamservice</div><h1>Team<b>portal</b></h1></div></div><div class="panel">Teamportal-Daten werden geladen …</div>';
   if(TEAM_PORTAL.error) return `<div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamservice</div><h1>Team<b>portal</b></h1></div></div><div class="panel"><p class="case-document-error" role="alert">${esc(TEAM_PORTAL.error)}</p><button class="btn primary" onclick="retryTeamPortal()">Erneut laden</button></div>`;
+  const portalItems=TEAM_PORTAL.items.filter(item=>currentTier()>=3||item.item_type!=='insurance');
   const cards=DB.teams.map(team=>{
-    const items=TEAM_PORTAL.items.filter(item=>item.team_id===team.id);
+    const items=portalItems.filter(item=>item.team_id===team.id);
     const policies=items.filter(item=>item.item_type==='insurance');
     const open=items.filter(item=>['draft','requested','submitted'].includes(item.status)).length;
     return `<button class="team-portal-card" style="--team-accent:${escAttr(team.color||'var(--gold)')}" onclick="go('team-portal',${escAttr(JSON.stringify(team.id))})">
       <span class="team-portal-card-top"><span class="team-portal-mark">${esc(teamInitials(team))}</span><span class="tag">${items.length} Einträge</span></span>
       <strong>${esc(team.name)}</strong><small>${esc(team.country||'Teamportal')}</small>
-      <span class="team-portal-card-metrics"><span>${policies.length} Versicherungen</span><span>${open} offen</span></span>
+      <span class="team-portal-card-metrics">${currentTier()>=3?`<span>${policies.length} Versicherungen</span>`:''}<span>${open} offen</span></span>
       <span class="team-portal-card-open">Portal öffnen →</span>
     </button>`;
   }).join('');
-  const insured=TEAM_PORTAL.items.filter(item=>item.item_type==='insurance'&&item.status==='active').length;
-  const pending=TEAM_PORTAL.items.filter(item=>['draft','requested','submitted'].includes(item.status)).length;
+  const insured=portalItems.filter(item=>item.item_type==='insurance'&&item.status==='active').length;
+  const pending=portalItems.filter(item=>['draft','requested','submitted'].includes(item.status)).length;
   return `<div class="team-portal-page">
-    <div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamservice &amp; Dokumentation</div><h1>Team<b>portal</b></h1><p>Verträge, Versicherungen, Fahrerunterlagen und Team-Anliegen zentral pro Team verwalten.</p></div><div class="actions"><button class="btn" onclick="retryTeamPortal()">Neu laden</button><button class="btn gold" onclick="downloadTeamPortalFormPdf(DB.teams[0]?.id||'','insurance')">Versicherungsformular PDF</button></div></div>
-    <div class="grid cols-3 team-portal-stats"><div class="stat"><div class="n">${DB.teams.length}</div><div class="l">Teamportale</div></div><div class="stat green"><div class="n">${insured}</div><div class="l">Aktiv dokumentierte Policen</div></div><div class="stat amber"><div class="n">${pending}</div><div class="l">Offene Einträge</div></div></div>
-    <section class="panel team-portal-notice"><strong>Hinweis zu Versicherungsdokumenten</strong><p>Das Portal erfasst Vertragsdaten und erzeugt ausfüllbare Dokumentationsvorlagen. Es vermittelt keine Versicherung und ersetzt weder ein Angebot noch eine rechtsverbindliche Police oder Rechtsberatung. Einen Vertrag nur dann als aktiv dokumentieren, wenn die externe Bestätigung vorliegt.</p></section>
+    <div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamservice &amp; Dokumentation</div><h1>Team<b>portal</b></h1><p>Fahrerverträge, Ersatzfahrer und Team-Anliegen zentral pro Team verwalten.${currentTier()>=3?' Versicherungsdaten sind nur für Tier 3 und Tier-3-Manager sichtbar.':''}</p></div><div class="actions"><button class="btn" onclick="retryTeamPortal()">Neu laden</button>${currentTier()>=3?`<button class="btn gold" onclick="downloadTeamPortalFormPdf(DB.teams[0]?.id||'','insurance')">Versicherungsformular PDF</button>`:''}</div></div>
+    <div class="grid cols-${currentTier()>=3?'3':'2'} team-portal-stats"><div class="stat"><div class="n">${DB.teams.length}</div><div class="l">Teamportale</div></div>${currentTier()>=3?`<div class="stat green"><div class="n">${insured}</div><div class="l">Aktiv dokumentierte Policen</div></div>`:''}<div class="stat amber"><div class="n">${pending}</div><div class="l">Offene Einträge</div></div></div>
+    ${currentTier()>=3?`<section class="panel team-portal-notice"><strong>Hinweis zu Versicherungsdokumenten</strong><p>Das Portal erfasst Vertragsdaten und erzeugt ausfüllbare Dokumentationsvorlagen. Es vermittelt keine Versicherung und ersetzt weder ein Angebot noch eine rechtsverbindliche Police oder Rechtsberatung. Einen Vertrag nur dann als aktiv dokumentieren, wenn die externe Bestätigung vorliegt.</p></section>`:''}
     <div class="team-portal-grid">${cards||'<div class="panel empty">Keine Teams angelegt.</div>'}</div>
   </div>`;
 }
@@ -4576,8 +4598,9 @@ function pageTeamPortal(teamId){
   if(TEAM_PORTAL.error) return `<div class="panel"><p class="case-document-error" role="alert">${esc(TEAM_PORTAL.error)}</p><button class="btn primary" onclick="retryTeamPortal()">Erneut laden</button></div>`;
   const team=DB.teams.find(item=>item.id===teamId);
   if(!team) return `<div class="panel"><h2>Team nicht gefunden</h2><button class="btn" onclick="go('team-portals')">Zur Teamübersicht</button></div>`;
-  const items=TEAM_PORTAL.items.filter(item=>item.team_id===team.id).sort((a,b)=>new Date(b.updated_at||0)-new Date(a.updated_at||0));
-  const contracts=items.filter(item=>item.item_type==='insurance');
+  const items=TEAM_PORTAL.items.filter(item=>item.team_id===team.id&&(currentTier()>=3||item.item_type!=='insurance'))
+    .sort((a,b)=>new Date(b.updated_at||0)-new Date(a.updated_at||0));
+  const contracts=currentTier()>=3?items.filter(item=>item.item_type==='insurance'):[];
   const drivers=DB.drivers.filter(driver=>driver.teamId===team.id);
   const linkedClaims=TEAM_PORTAL.claimOptions.map(claim=>`<option value="${escAttr(claim.id)}">${esc(claim.claim_number)} · ${esc(claim.event_name||'Schadenfall')} · ${esc(teamPortalStatusLabel(claim.status))}</option>`).join('');
   const typeOptions=TEAM_PORTAL_INSURANCE_TYPES.map(type=>`<option value="${type.id}">${esc(type.title)}</option>`).join('');
@@ -4594,12 +4617,12 @@ function pageTeamPortal(teamId){
     </article>`;
   }).join('');
   return `<div class="team-portal-page">
-    <div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamportal / ${esc(team.country||'')}</div><h1><b>${esc(team.name)}</b></h1><p>Teamakte mit Policen, Fahrerverträgen, Ersatzfahrern und Serviceanfragen.</p></div><div class="actions"><button class="btn" onclick="go('team-portals')">← Alle Teams</button><button class="btn gold" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'insurance')">Formular-PDFs</button></div></div>
-    <div class="grid cols-4 team-portal-stats"><div class="stat"><div class="n">${contracts.length}</div><div class="l">Versicherungsverträge</div></div><div class="stat green"><div class="n">${contracts.filter(item=>item.status==='active').length}</div><div class="l">Aktiv dokumentiert</div></div><div class="stat"><div class="n">${drivers.length}</div><div class="l">Gemeldete Fahrer</div></div><div class="stat amber"><div class="n">${items.filter(item=>['draft','requested','submitted'].includes(item.status)).length}</div><div class="l">Offene Vorgänge</div></div></div>
-    <section class="panel team-portal-notice"><strong>Dokumentation statt Versicherungsvermittlung</strong><p>Ein Eintrag mit Status „Aktiv dokumentiert“ setzt eine bereits extern bestätigte Police voraus. Die PDF-Ausgabe ist eine interne Vorlage bzw. Übersicht, kein Versicherungsvertrag oder Versicherungsnachweis.</p></section>
+    <div class="pagehead"><div><div class="eyebrow">Tier 2+ · Teamportal / ${esc(team.country||'')}</div><h1><b>${esc(team.name)}</b></h1><p>Teamakte mit ${currentTier()>=3?'Policen, ':''}Fahrerverträgen, Ersatzfahrern und Serviceanfragen.</p></div><div class="actions"><button class="btn" onclick="go('team-portals')">← Alle Teams</button>${currentTier()>=3?`<button class="btn gold" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'insurance')">Formular-PDFs</button>`:''}</div></div>
+    <div class="grid cols-${currentTier()>=3?'4':'2'} team-portal-stats">${currentTier()>=3?`<div class="stat"><div class="n">${contracts.length}</div><div class="l">Versicherungsverträge</div></div><div class="stat green"><div class="n">${contracts.filter(item=>item.status==='active').length}</div><div class="l">Aktiv dokumentiert</div></div>`:''}<div class="stat"><div class="n">${drivers.length}</div><div class="l">Gemeldete Fahrer</div></div><div class="stat amber"><div class="n">${items.filter(item=>['draft','requested','submitted'].includes(item.status)).length}</div><div class="l">Offene Vorgänge</div></div></div>
+    ${currentTier()>=3?`<section class="panel team-portal-notice"><strong>Dokumentation statt Versicherungsvermittlung</strong><p>Ein Eintrag mit Status „Aktiv dokumentiert“ setzt eine bereits extern bestätigte Police voraus. Die PDF-Ausgabe ist eine interne Vorlage bzw. Übersicht, kein Versicherungsvertrag oder Versicherungsnachweis.</p></section>`:''}
     ${claimError}
     <div class="team-portal-workspace">
-      <section class="panel team-portal-editor"><div class="damage-section-heading"><div><span class="eyebrow">Versicherungsschutz</span><h2>Police hinterlegen</h2></div><span class="tag">6 Vertragsarten</span></div>
+      ${currentTier()>=3?`<section class="panel team-portal-editor"><div class="damage-section-heading"><div><span class="eyebrow">Versicherungsschutz</span><h2>Police hinterlegen</h2></div><span class="tag">6 Vertragsarten</span></div>
         <p>Wähle einen Versicherungstyp, erfasse die extern bestätigten Vertragsdaten und verknüpfe bei Bedarf eine passende Schadenakte.</p>
         <form onsubmit="event.preventDefault();saveTeamPortalItem(${escAttr(JSON.stringify(team.id))},'insurance')">
           <div class="grid cols-2">${teamPortalSelect('portal_policy_type','Versicherungsart',typeOptions,'Versicherungsart wählen',true)}${teamPortalSelect('portal_insurance_status','Dokumentationsstatus','<option value="requested">Beantragt / in Prüfung</option><option value="active">Extern bestätigt · aktiv dokumentieren</option><option value="expired">Abgelaufen</option><option value="declined">Abgelehnt</option>')}</div>
@@ -4610,7 +4633,7 @@ function pageTeamPortal(teamId){
           <label class="checkline team-portal-confirm"><input id="portal_insurance_confirmed" type="checkbox"> Ich bestätige, dass ein als aktiv dokumentierter Vertrag extern abgeschlossen und bestätigt ist.</label>
           <div class="actions"><button class="btn primary" type="submit">Vertrag im Teamportal hinterlegen</button><button class="btn" type="button" onclick="downloadTeamPortalFormPdf(${escAttr(JSON.stringify(team.id))},'insurance')">Leeres Formular-PDF</button></div>
         </form>
-      </section>
+      </section>`:''}
       <section class="panel team-portal-editor"><div class="damage-section-heading"><div><span class="eyebrow">Fahrerunterlagen</span><h2>Fahrervertrag hinterlegen</h2></div></div>
         <form onsubmit="event.preventDefault();saveTeamPortalItem(${escAttr(JSON.stringify(team.id))},'driver_contract')">
           <div class="grid cols-2">${teamPortalSelect('portal_driver_name','Fahrer',driverOptions,'Fahrer auswählen')}${teamPortalField('portal_driver_role','Rolle / Vertragsart','Stammfahrer, Coach, …')}</div>
@@ -4641,6 +4664,7 @@ function pageTeamPortal(teamId){
 }
 async function saveTeamPortalItem(teamId,itemType){
   if(currentTier()<2||!SUPABASE.client){ showAccessNotice('Teamportal-Einträge können nur ab Tier 2 mit aktiver Supabase-Verbindung gespeichert werden.'); return; }
+  if(itemType==='insurance'&&currentTier()<3){ showAccessNotice('Versicherungsdaten dürfen nur durch Tier 3 und Tier-3-Manager bearbeitet werden.'); return; }
   const team=DB.teams.find(item=>item.id===teamId);
   if(!team){ showAccessNotice('Das ausgewählte Team ist nicht mehr verfügbar.'); return; }
   const value=id=>document.getElementById(id)?.value.trim()||'';
@@ -4692,6 +4716,7 @@ async function saveTeamPortalItem(teamId,itemType){
 }
 function teamPortalNextStatuses(item){
   if(item.item_type==='insurance'){
+    if(currentTier()<3) return [];
     if(item.status==='requested') return [['active','Als extern bestätigt aktiv dokumentieren'],['declined','Als abgelehnt markieren']];
     if(item.status==='active') return [['expired','Als abgelaufen markieren']];
     if(['expired','declined'].includes(item.status)) return [['requested','Erneut beantragen']];
@@ -4707,6 +4732,7 @@ function teamPortalNextStatuses(item){
 async function updateTeamPortalItemStatus(itemId,status){
   if(currentTier()<2||!SUPABASE.client){ showAccessNotice('Teamportal-Einträge können nur ab Tier 2 geändert werden.'); return; }
   const item=TEAM_PORTAL.items.find(record=>record.id===itemId);
+  if(item?.item_type==='insurance'&&currentTier()<3){ showAccessNotice('Versicherungsdaten dürfen nur durch Tier 3 und Tier-3-Manager bearbeitet werden.'); return; }
   if(!item||!teamPortalNextStatuses(item).some(([next])=>next===status)){ showAccessNotice('Dieser Statuswechsel ist für den Eintrag nicht vorgesehen.'); return; }
   if(item.item_type==='insurance'&&status==='active'){
     if(!item.data?.contract_number){ showAccessNotice('Für eine aktive Police muss zuerst die externe Vertragsnummer hinterlegt werden.'); return; }
@@ -4733,6 +4759,7 @@ async function updateTeamPortalItemStatus(itemId,status){
 }
 function downloadTeamPortalFormPdf(teamId,itemType,itemId=''){
   if(currentTier()<2){ showAccessNotice('Teamportal-PDFs sind ab Tier 2 verfügbar.'); return; }
+  if(itemType==='insurance'&&currentTier()<3){ showAccessNotice('Versicherungsunterlagen sind nur für Tier 3 und Tier-3-Manager verfügbar.'); return; }
   if(!window.jspdf?.jsPDF){ showAccessNotice('PDF-Engine nicht verfügbar. Bitte Seite neu laden.'); return; }
   const team=DB.teams.find(item=>item.id===teamId);
   if(!team){ showAccessNotice('Team nicht gefunden.'); return; }

@@ -264,6 +264,10 @@ begin
 		raise exception 'Anmeldung und gültiges Tier-Profil sind erforderlich.';
 	end if;
 
+	if tg_op = 'UPDATE' then
+		old_state := coalesce(old.state, '{}'::jsonb);
+	end if;
+
 	if actor_tier >= 3 then
 		return new;
 	end if;
@@ -1511,9 +1515,6 @@ begin
 	if case_item is null or not public.zfc_case_document_access(new.case_id) then
 		raise exception 'Kein berechtigter Zugriff auf die zugeordnete Akte.';
 	end if;
-	if case_item->>'caseType' = 'steward' and actor_tier < 3 then
-		raise exception 'Für einen Steward-Fall ist der Dokumentenbereich geschlossen.';
-	end if;
 	if case_item->>'status' = 'Archiviert' and actor_tier < 3 then
 		raise exception 'In einer archivierten Akte können keine Dokumente mehr geändert werden.';
 	end if;
@@ -2336,10 +2337,31 @@ alter table public.zfc_team_portal_items enable row level security;
 alter table public.zfc_team_portal_items replica identity full;
 
 drop policy if exists zfc_team_portal_items_tier2_all on public.zfc_team_portal_items;
-create policy zfc_team_portal_items_tier2_all
-	on public.zfc_team_portal_items for all to authenticated
-	using (public.zfc_current_tier() >= 2)
-	with check (public.zfc_current_tier() >= 2);
+drop policy if exists zfc_team_portal_items_read on public.zfc_team_portal_items;
+drop policy if exists zfc_team_portal_items_insert on public.zfc_team_portal_items;
+drop policy if exists zfc_team_portal_items_update on public.zfc_team_portal_items;
+create policy zfc_team_portal_items_read
+	on public.zfc_team_portal_items for select to authenticated
+	using (
+		public.zfc_current_tier() >= 3
+		or public.zfc_current_tier() >= 2 and item_type <> 'insurance'
+	);
+create policy zfc_team_portal_items_insert
+	on public.zfc_team_portal_items for insert to authenticated
+	with check (
+		public.zfc_current_tier() >= 3
+		or public.zfc_current_tier() >= 2 and item_type <> 'insurance'
+	);
+create policy zfc_team_portal_items_update
+	on public.zfc_team_portal_items for update to authenticated
+	using (
+		public.zfc_current_tier() >= 3
+		or public.zfc_current_tier() >= 2 and item_type <> 'insurance'
+	)
+	with check (
+		public.zfc_current_tier() >= 3
+		or public.zfc_current_tier() >= 2 and item_type <> 'insurance'
+	);
 
 create or replace function public.zfc_stamp_team_portal_item()
 returns trigger
@@ -2354,6 +2376,9 @@ declare
 begin
 	if actor_tier < 2 or auth.uid() is null then
 		raise exception 'Teamportale dürfen nur ab Tier 2 bearbeitet werden.';
+	end if;
+	if new.item_type='insurance' and actor_tier < 3 then
+		raise exception 'Versicherungsdaten dürfen nur durch Tier 3 und Tier-3-Manager bearbeitet werden.';
 	end if;
 	if new.item_type='insurance' and new.status='active'
 		and (coalesce(btrim(new.data->>'contract_number'),'')='' or new.data->>'external_confirmation' is distinct from 'true') then
@@ -2409,8 +2434,8 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-	if public.zfc_current_tier() < 2 or auth.uid() is null then
-		raise exception 'Schadenakten-Referenzen sind nur ab Tier 2 verfügbar.';
+	if public.zfc_current_tier() < 3 or auth.uid() is null then
+		raise exception 'Versicherungs- und Schadenakten-Referenzen sind nur für Tier 3 und Tier-3-Manager verfügbar.';
 	end if;
 	return query
 	select claim.id, claim.claim_number, claim.status,

@@ -92,13 +92,15 @@ test('Tier 3 bypasses app-state workflow restrictions for inserts and updates', 
   );
   const tier3Bypass = validator.indexOf('if actor_tier >= 3 then\n\t\treturn new;\n\tend if;');
   const firstCaseValidation = validator.indexOf('for case_item in');
+  const oldStateLoad = validator.indexOf("old_state := coalesce(old.state, '{}'::jsonb);");
   assert.ok(tier3Bypass >= 0, 'Tier 3 must return from the validator without process restrictions');
   assert.ok(tier3Bypass < firstCaseValidation, 'Tier 3 bypass must occur before validating any case');
+  assert.ok(oldStateLoad >= 0 && oldStateLoad < tier3Bypass, 'Lower-tier case edits must compare against the previous saved state');
   assert.match(schema, /create policy zfc_app_state_authenticated_insert[\s\S]*?with check \(public\.zfc_current_tier\(\) >= 1\)/);
   assert.match(schema, /create policy zfc_app_state_authenticated_update[\s\S]*?using \(public\.zfc_current_tier\(\) >= 1\) with check \(public\.zfc_current_tier\(\) >= 1\)/);
 });
 
-test('Tier 3 can create documents for any catalog process and store their PDFs', () => {
+test('Tier 1+ can create documents for accessible cases and store their PDFs', () => {
   const managementMigration = fs.readFileSync(require.resolve('../supabase/migrations/20261215000000_management_workflows.sql'),'utf8');
   const optionList = app.slice(
     app.indexOf('function documentOptionList('),
@@ -127,13 +129,17 @@ test('Tier 3 can create documents for any catalog process and store their PDFs',
   );
   assert.match(prepareDocument, /not coalesce\(case_item->'activeProcessCodes','\[\]'::jsonb\) @> to_jsonb\(new\.process_code\)\s+and actor_tier < 3 then/);
   assert.match(prepareDocument, /not coalesce\(case_item->'activeProcessCodes','\[\]'::jsonb\) @> to_jsonb\(requirement_row->>'processCode'\)\s+and actor_tier < 3 then/);
-  assert.match(prepareDocument, /case_item->>'caseType' = 'steward' and actor_tier < 3 then/);
+  assert.doesNotMatch(prepareDocument, /case_item->>'caseType' = 'steward' and actor_tier < 3 then/);
   assert.match(managementMigration,/new\.document_type not like ''template-%'' and case_item->>''caseType'' = ''steward''/);
+  const accessMigration=fs.readFileSync(require.resolve('../supabase/migrations/20261219000000_case_access_and_manager_signature.sql'),'utf8');
+  assert.match(accessMigration,/zfc_prepare_case_document\(\)[\s\S]*?regexp_replace/);
+  assert.match(accessMigration,/zfc_validate_app_state_tier_workflow\(\)[\s\S]*?old_state := coalesce\(old\.state/);
+  assert.match(accessMigration,/Eine unterschriebene Akte kann nicht mehr geändert oder gelöscht werden/);
   assert.match(managementMigration,/zfc_validate_custom_template_document/);
 
   const pdfInsertPolicy = schema.slice(
     schema.indexOf('create policy zfc_case_document_pdf_insert'),
     schema.indexOf(';', schema.indexOf('create policy zfc_case_document_pdf_insert'))
   );
-  assert.match(pdfInsertPolicy, /public\.zfc_current_tier\(\) >= 3/);
+  assert.match(pdfInsertPolicy, /doc\.created_by = auth\.uid\(\)/);
 });
