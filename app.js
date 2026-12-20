@@ -8,7 +8,7 @@ const SUPABASE_CONFIG = {
 };
 const DB = { teams: [], drivers: [], cases: [], caseDocuments: [], caseDocumentEvents: [], transfers: [], finance: [], financeSettings: null, esportSetups: [], marketRequests: [], escalations: [], caseActivityLog: [], deletedCaseLog: [], processDefinitions: [], documentTemplates: [], caseProcessRequests: [], databaseKBEntries: [], caseSubmissions: [], caseReviewProfiles: [], vehicleDamageClaims: [] };
 const KEYS = { teams:'zfc_teams_v1', drivers:'zfc_drivers_v1', cases:'zfc_cases_v1', transfers:'zfc_transfers_v1', finance:'zfc_finance_v1', financeSettings:'zfc_finance_settings_v1', esportSetups:'zfc_esport_setups_v1', marketRequests:'zfc_market_requests_v1', escalations:'zfc_escalations_v1', caseActivityLog:'zfc_case_activity_log_v1', deletedCaseLog:'zfc_deleted_case_log_v1', supabase:'zfc_supabase_config_v1' };
-let SUPABASE = { client:null, channel:null, applyingRemote:false, status:'Nicht verbunden', baseState:null, lastSyncError:null };
+let SUPABASE = { client:null, channel:null, applyingRemote:false, status:'Nicht verbunden', baseState:null, lastSyncError:null, sessionKeepaliveTimer:null };
 let AUTH = { session:null, profile:null, authSubscription:null, loginIntroRequested:false };
 let TIER_CHAT = { messages:[], loading:false, sending:false, error:'', connected:false };
 const CASE_DOCUMENTS = { loading:new Set(), loaded:new Set(), errorByCase:new Map(), saving:false };
@@ -429,6 +429,58 @@ function setSupabaseStatus(status){
   const el=document.getElementById('sb_status');
   if(el) el.textContent=status;
 }
+function isExpiredJwtError(error){
+  const text=String(error?.message||error||'');
+  return /JWT expired|jwt expired|PGRST301/i.test(text);
+}
+async function ensureFreshSupabaseSession(){
+  if(!SUPABASE.client) throw new Error('Keine aktive Supabase-Verbindung.');
+  const authState=await SUPABASE.client.auth.getSession();
+  if(authState.error) throw authState.error;
+  let session=authState.data?.session;
+  if(!session) return null;
+  const expiresAt=Number(session.expires_at||0)*1000;
+  if(expiresAt && expiresAt>Date.now()+60*1000) return session;
+  const refreshed=await SUPABASE.client.auth.refreshSession();
+  if(refreshed.error) throw new Error('Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.');
+  session=refreshed.data?.session||session;
+  AUTH.session=session;
+  return session;
+}
+async function keepSupabaseSessionAlive(){
+  if(!SUPABASE.client||!AUTH.session) return;
+  try{
+    const refreshed=await SUPABASE.client.auth.refreshSession();
+    if(refreshed.error) throw refreshed.error;
+    if(refreshed.data?.session) AUTH.session=refreshed.data.session;
+  }catch(error){
+    if(isExpiredJwtError(error)){
+      setSupabaseStatus('Sitzung abgelaufen · bitte erneut anmelden');
+      showLogin('Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.');
+      await SUPABASE.client.auth.signOut();
+    }else{
+      console.warn('Supabase-Sitzung konnte nicht vorab erneuert werden',error);
+    }
+  }
+}
+function startSupabaseSessionKeepalive(){
+  if(SUPABASE.sessionKeepaliveTimer) clearInterval(SUPABASE.sessionKeepaliveTimer);
+  SUPABASE.sessionKeepaliveTimer=setInterval(keepSupabaseSessionAlive,10*60*1000);
+  if(window.addEventListener){
+    window.addEventListener('focus',keepSupabaseSessionAlive);
+  }
+  if(document.addEventListener){
+    document.addEventListener('visibilitychange',()=>{
+      if(document.visibilityState==='visible') keepSupabaseSessionAlive();
+    });
+  }
+}
+function stopSupabaseSessionKeepalive(){
+  if(SUPABASE.sessionKeepaliveTimer){
+    clearInterval(SUPABASE.sessionKeepaliveTimer);
+    SUPABASE.sessionKeepaliveTimer=null;
+  }
+}
 async function initSupabase(){
   const config = supabaseConfig();
   if(!config.url || !config.anonKey){
@@ -445,11 +497,12 @@ async function initSupabase(){
     setSupabaseStatus('Verbinde …');
     if(SUPABASE.authSubscription) await SUPABASE.authSubscription.unsubscribe();
     if(SUPABASE.channel && SUPABASE.client) await SUPABASE.client.removeChannel(SUPABASE.channel);
-    SUPABASE.client = window.supabase.createClient(config.url, config.anonKey);
-    const authState=await SUPABASE.client.auth.getSession();
-    if(authState.error) throw authState.error;
-    if(!authState.data.session){ AUTH.session=null; AUTH.profile=null; AUTH.loginIntroRequested=false; Object.assign(HR,{profiles:[],staffRecords:[],reviews:[],training:[],activity:[],loaded:false,error:''}); showPublicHome(); return; }
-    AUTH.session=authState.data.session;
+    SUPABASE.client = window.supabase.createClient(config.url, config.anonKey,{
+      auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}
+    });
+    const session=await ensureFreshSupabaseSession();
+    if(!session){ AUTH.session=null; AUTH.profile=null; AUTH.loginIntroRequested=false; Object.assign(HR,{profiles:[],staffRecords:[],reviews:[],training:[],activity:[],loaded:false,error:''}); showPublicHome(); return; }
+    AUTH.session=session;
     const profileResult=await SUPABASE.client.from('zfc_user_profiles').select('id,email,display_name,position,access_tier,access_role').eq('id',AUTH.session.user.id).single();
     if(profileResult.error){
       if(profileResult.error.code==='PGRST116'){
@@ -478,7 +531,10 @@ async function initSupabase(){
     document.getElementById('publicHome').hidden=true;
     renderAccountBadge();
     const authListener=SUPABASE.client.auth.onAuthStateChange((event,session)=>{
-      if(event==='SIGNED_OUT'){
+      if(event==='TOKEN_REFRESHED'&&session){
+        AUTH.session=session;
+      }else if(event==='SIGNED_OUT'){
+        stopSupabaseSessionKeepalive();
         AUTH.session=null; AUTH.profile=null; AUTH.loginIntroRequested=false;
         DB.vehicleDamageClaims=[];
         Object.assign(DAMAGE_CLAIMS,{loading:false,loaded:false,error:''});
@@ -490,6 +546,7 @@ async function initSupabase(){
       }
     });
     SUPABASE.authSubscription=authListener.data.subscription;
+    startSupabaseSessionKeepalive();
     const shared = await SUPABASE.client.from('zfc_app_state').select('state,updated_at').eq('id',1).maybeSingle();
     if(shared.error) throw shared.error;
     const remoteState=shared.data?.state;
@@ -625,7 +682,9 @@ async function handleLogin(){
   const button=document.querySelector('#loginScreen button[type="submit"]');
   if(button) button.disabled=true;
   try{
-    const client=window.supabase.createClient(config.url,config.anonKey);
+    const client=window.supabase.createClient(config.url,config.anonKey,{
+      auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}
+    });
     const result=await client.auth.signInWithPassword({email:document.getElementById('loginEmail').value.trim(),password:document.getElementById('loginPassword').value});
     if(result.error) throw result.error;
     AUTH.loginIntroRequested=true;
@@ -638,7 +697,10 @@ async function handleLogin(){
     if(button) button.disabled=false;
   }
 }
-async function logout(){ if(SUPABASE.client) await SUPABASE.client.auth.signOut(); }
+async function logout(){
+  stopSupabaseSessionKeepalive();
+  if(SUPABASE.client) await SUPABASE.client.auth.signOut();
+}
 function renderAccountBadge(){
   const badge=document.getElementById('accountBadge'); if(!badge||!AUTH.profile) return;
   const tierLabel=AUTH.profile.access_role==='tier3_manager'?'Tier 3 Manager':`Tier ${Number(AUTH.profile.access_tier)}`;
@@ -4549,7 +4611,11 @@ async function loadTeamPortalData(teamId=''){
     TEAM_PORTAL.error='';
     jobs.push((async()=>{
       try{
-        const result=await SUPABASE.client.from('zfc_team_portal_items').select('*').order('created_at',{ascending:false});
+        let result=await SUPABASE.client.from('zfc_team_portal_items').select('*').order('created_at',{ascending:false});
+        if(result.error&&isExpiredJwtError(result.error)){
+          await ensureFreshSupabaseSession();
+          result=await SUPABASE.client.from('zfc_team_portal_items').select('*').order('created_at',{ascending:false});
+        }
         if(result.error) throw result.error;
         if(requesterId&&(AUTH.profile?.id||AUTH.session?.user?.id)===requesterId){
           TEAM_PORTAL.items=result.data||[];
@@ -4571,7 +4637,11 @@ async function loadTeamPortalData(teamId=''){
     TEAM_PORTAL.claimsForTeamId=teamId;
     jobs.push((async()=>{
       try{
-        const result=await SUPABASE.client.rpc('zfc_team_portal_damage_claim_options',{p_team_id:teamId});
+        let result=await SUPABASE.client.rpc('zfc_team_portal_damage_claim_options',{p_team_id:teamId});
+        if(result.error&&isExpiredJwtError(result.error)){
+          await ensureFreshSupabaseSession();
+          result=await SUPABASE.client.rpc('zfc_team_portal_damage_claim_options',{p_team_id:teamId});
+        }
         if(result.error) throw result.error;
         if(requesterId&&(AUTH.profile?.id||AUTH.session?.user?.id)===requesterId&&TEAM_PORTAL.claimsForTeamId===teamId){
           TEAM_PORTAL.claimOptions=result.data||[];

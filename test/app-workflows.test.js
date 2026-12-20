@@ -793,6 +793,49 @@ test('Team portal insurance data is protected by Tier-3 RLS and claim references
   assert.match(appSource,/table:'zfc_team_portal_items'[\s\S]*?applyTeamPortalItemChange/);
 });
 
+test('Expired Team portal JWTs refresh the session and retry the load once',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'manager',display_name:'Manager',access_tier:3};
+    AUTH.session={user:{id:'manager'}};
+    TEAM_PORTAL.loaded=false;TEAM_PORTAL.loading=false;TEAM_PORTAL.error='';
+    let queryCount=0,refreshCount=0;
+    SUPABASE.client={
+      auth:{
+        getSession:async()=>({data:{session:{expires_at:1,user:{id:'manager'}}},error:null}),
+        refreshSession:async()=>{refreshCount++;return {data:{session:{expires_at:Math.floor(Date.now()/1000)+3600,user:{id:'manager'}}},error:null};}
+      },
+      from:table=>{
+        if(table!=='zfc_team_portal_items') throw new Error('Unexpected table '+table);
+        return {
+          select(){return this;},
+          order:async()=>{
+            queryCount++;
+            if(queryCount===1) return {data:null,error:{message:'JWT expired'}};
+            return {data:[{id:'item-1',team_id:'team-a',item_type:'driver_contract',title:'Vertrag',data:{}}],error:null};
+          }
+        };
+      }
+    };
+  `,context);
+  await vm.runInContext(`loadTeamPortalData()`,context);
+  assert.equal(vm.runInContext('queryCount',context),2);
+  assert.equal(vm.runInContext('refreshCount',context),1);
+  assert.equal(vm.runInContext('TEAM_PORTAL.loaded',context),true);
+  assert.equal(vm.runInContext('TEAM_PORTAL.items.length',context),1);
+  assert.equal(vm.runInContext('TEAM_PORTAL.error',context),'');
+  assert.match(appSource,/isExpiredJwtError[\s\S]*ensureFreshSupabaseSession/);
+});
+
+test('Team portal sessions use persistent auth and a continuous keepalive refresh',()=>{
+  const context=createAppContext();
+  assert.match(appSource,/persistSession:true/);
+  assert.match(appSource,/autoRefreshToken:true/);
+  assert.match(appSource,/setInterval\(keepSupabaseSessionAlive,10\*60\*1000\)/);
+  assert.match(appSource,/visibilitychange/);
+  assert.match(appSource,/window\.addEventListener/);
+});
+
 test('case save does not report success when the shared Supabase sync fails',async()=>{
   const context=createAppContext();
   vm.runInContext(`
