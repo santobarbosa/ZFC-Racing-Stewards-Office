@@ -60,7 +60,6 @@ function defaultTeams(){
   ];
 }
 async function saveCaseAndSubmit(route){
-  if(currentTier()>=3){ showAccessNotice('Tier 3 bearbeitet Aktenübergaben direkt im Application Center.'); return; }
   if(!['review','signature'].includes(route)){ showAccessNotice('Ungültiger Übergabeweg.'); return; }
   if(!ROUTE.id){ showAccessNotice('Bitte speichere die Akte zuerst. Danach kannst du Verwarnungen und weitere Unterlagen ergänzen und sie am Aktenende einsenden.'); return; }
   const savedCaseId=await saveCase(ROUTE.id,false);
@@ -1056,10 +1055,12 @@ function caseSubmissionPanel(c){
   const editable=active&&['returned','forwarded'].includes(submission.status)&&submission.assigned_to===actorId;
   const canSubmit=active?editable:!submission;
   const history=Array.isArray(submission?.history)?submission.history:[];
+  const signoff=submission?.status==='signed'?history.slice().reverse().find(item=>['sign','signed','submitted_and_signed','direct_signature'].includes(item.action)||item.actionLabel?.includes('Unterschrift')):null;
+  const signature=signoff?`<div class="note"><strong>Digitale Unterschrift:</strong> ${esc(signoff.actorName||submission.assigned_to_name||submission.requested_by_name||'—')}<br><small>${fmtDateTime(signoff.ts||submission.updated_at||submission.created_at)}</small></div>`:'';
   return `<section class="panel case-submission-panel"><div class="case-submission-heading"><div><span class="eyebrow">Prüfung &amp; Unterschrift</span><h2>Aktenübergabe</h2></div><span class="tag ${terminal?'decided':active?'invest':'open'}">${esc(caseSubmissionStatusLabel(submission?.status))}</span></div>
-    ${submission?`<p>${submission.route==='signature'?'Unterschriftsweg':'Prüfweg'} · Eingereicht von ${esc(submission.requested_by_name||'Mitarbeitenden')} · ${fmtDateTime(submission.updated_at||submission.created_at)}${submission.assigned_to_name?` · Zuständig: ${esc(submission.assigned_to_name)}`:''}</p>${submission.review_note?`<p class="note"><strong>Tier-3-Vermerk:</strong> ${esc(submission.review_note)}</p>`:''}${history.length?`<details><summary>Übergabeverlauf</summary><ol>${history.slice().reverse().map(item=>`<li>${fmtDateTime(item.ts)} · ${esc(item.actorName||'—')} · ${esc(item.actionLabel||item.action)} — ${esc(item.reason||'')}</li>`).join('')}</ol></details>`:''}`:'<p>Reiche die fertige Akte mit ihren Verwarnungen und Unterlagen zur Prüfung oder Unterschrift im Tier-3 Application Center ein.</p>'}
+    ${submission?`<p>${submission.route==='signature'?'Unterschriftsweg':'Prüfweg'} · Eingereicht von ${esc(submission.requested_by_name||'Mitarbeitenden')} · ${fmtDateTime(submission.updated_at||submission.created_at)}${submission.assigned_to_name?` · Zuständig: ${esc(submission.assigned_to_name)}`:''}</p>${submission.review_note?`<p class="note"><strong>Tier-3-Vermerk:</strong> ${esc(submission.review_note)}</p>`:''}${signature}${history.length?`<details><summary>Übergabeverlauf</summary><ol>${history.slice().reverse().map(item=>`<li>${fmtDateTime(item.ts)} · ${esc(item.actorName||'—')} · ${esc(item.actionLabel||item.action)} — ${esc(item.reason||'')}</li>`).join('')}</ol></details>`:''}`:'<p>Reiche die fertige Akte mit ihren Verwarnungen und Unterlagen zur Prüfung oder Unterschrift im Tier-3 Application Center ein.</p>'}
     ${currentTier()>=3?'<button class="btn" onclick="go(\'case-review-center\')">Application Center öffnen</button>':''}
-    ${canSubmit&&currentTier()<3?`<div class="actions"><button class="btn primary" onclick="saveCaseAndSubmit('review')">${editable?'Änderungen speichern &amp; erneut zur Prüfung senden':'Akte speichern &amp; zur Prüfung einsenden'}</button><button class="btn gold" onclick="saveCaseAndSubmit('signature')">${editable?'Änderungen speichern &amp; erneut zur Unterschrift senden':'Akte speichern &amp; zur Unterschrift einsenden'}</button></div>`:''}
+    ${canSubmit?`<div class="actions"><button class="btn primary" onclick="saveCaseAndSubmit('review')">${editable?'Änderungen speichern &amp; erneut zur Prüfung senden':'Akte speichern &amp; zur Prüfung einsenden'}</button>${isTier3Manager()?`<button class="btn gold" onclick="saveCaseAndSubmit('signature')">${editable?'Änderungen speichern &amp; erneut unterschreiben':'Akte speichern &amp; direkt unterschreiben'}</button>`:`<button class="btn gold" onclick="saveCaseAndSubmit('signature')">${editable?'Änderungen speichern &amp; erneut zur Unterschrift senden':'Akte speichern &amp; zur Unterschrift einsenden'}</button>`}</div>`:''}
   </section>`;
 }
 async function actOnProcessCase(caseId,action){
@@ -4154,15 +4155,30 @@ async function submitCaseForReview(caseId,route){
   }
   const now=new Date().toISOString();
   const action=existing?'resubmitted':'submitted';
-  const history=[...(existing?.history||[]),{
-   id:uid(),action,actionLabel:route==='signature'?'Zur Unterschrift eingereicht':'Zur Prüfung eingereicht',
-   actorId,actorName:AUTH.profile?.display_name||AUTH.profile?.email||'',actorTier:currentTier(),reason:reason.trim(),ts:now
-  }];
+  const directSignature=route==='signature'&&isTier3Manager();
+  const history=[...(existing?.history||[])];
+  if(directSignature&&existing){
+    history.push({
+      id:uid(),action:'submitted_and_signed',actionLabel:'Direkt unterschrieben',
+      actorId,actorName:AUTH.profile?.display_name||AUTH.profile?.email||'',actorTier:currentTier(),reason:reason.trim(),ts:now
+    });
+  }else{
+    history.push({
+      id:uid(),action,actionLabel:route==='signature'?'Zur Unterschrift eingereicht':'Zur Prüfung eingereicht',
+      actorId,actorName:AUTH.profile?.display_name||AUTH.profile?.email||'',actorTier:currentTier(),reason:reason.trim(),ts:now
+    });
+    if(directSignature){
+      history.push({
+        id:uid(),action:'submitted_and_signed',actionLabel:'Direkt unterschrieben',
+        actorId,actorName:AUTH.profile?.display_name||AUTH.profile?.email||'',actorTier:currentTier(),reason:reason.trim(),ts:now
+      });
+    }
+  }
   const payload={
-   case_id:caseId,route,status:route==='signature'?'awaiting_signature':'awaiting_review',
+   case_id:caseId,route,status:directSignature?'signed':route==='signature'?'awaiting_signature':'awaiting_review',
    requested_by:actorId,requested_by_name:AUTH.profile?.display_name||AUTH.profile?.email||'',
-   requested_tier:currentTier(),assigned_to:null,assigned_to_name:'',
-   review_note:'',history,updated_at:now
+   requested_tier:currentTier(),assigned_to:directSignature?actorId:null,assigned_to_name:directSignature?(AUTH.profile?.display_name||AUTH.profile?.email||''):'',
+   review_note:directSignature?reason.trim():'',history,updated_at:now
   };
   const result=existing
    ?await SUPABASE.client.from('zfc_case_submissions').update(payload).eq('id',existing.id).eq('status',existing.status).select('*').single()
@@ -4170,7 +4186,7 @@ async function submitCaseForReview(caseId,route){
   if(result.error){ console.error('Case submission failed',result.error); showAccessNotice(`Akte konnte nicht eingereicht werden: ${result.error.message}`); return; }
   const index=DB.caseSubmissions.findIndex(item=>item.id===result.data.id);
   if(index<0) DB.caseSubmissions.push(result.data); else DB.caseSubmissions[index]=result.data;
-  showAccessNotice(route==='signature'?'Akte zur Unterschrift eingereicht.':'Akte zur Prüfung eingereicht.');
+  showAccessNotice(directSignature?'Akte mit meiner Unterschrift eingereicht.':route==='signature'?'Akte zur Unterschrift eingereicht.':'Akte zur Prüfung eingereicht.');
   render();
 }
 async function actOnCaseSubmission(submissionId,action){
@@ -6073,12 +6089,15 @@ function pageArchiveCase(id){
   if(!c||!caseIsInArchive(c)) return `<div class="pagehead"><div><div class="eyebrow">Aktenarchiv</div><h1>Akte nicht gefunden</h1></div><button class="btn" onclick="go('archive')">← Zum Archiv</button></div><div class="empty">Diese Akte wurde noch nicht zur Archivierung eingereicht.</div>`;
   const submitted=c.archiveWorkflow?.status==='submitted';
   const finalized=c.archiveWorkflow?.status==='archived'||c.status==='Archiviert';
-  const signed=caseSubmissionFor(c.id)?.status==='signed';
+  const submission=caseSubmissionFor(c.id);
+  const signed=submission?.status==='signed';
+  const signatureEvent=Array.isArray(submission?.history)?submission.history.slice().reverse().find(item=>['sign','signed','submitted_and_signed','direct_signature'].includes(item.action)||item.actionLabel?.includes('Unterschrift')):null;
   const driver=driverById(c.driverInvolved), affected=driverById(c.driverAffected);
   const heading=`<div class="pagehead"><div><div class="eyebrow">Aktenarchiv · ${finalized?'Endgültig abgelegt':submitted?(signed?'Unterschrieben':'Unterschrift ausstehend'):'Tier-3-Abschluss ausstehend'}</div><h1>${esc(c.stw||'Akte')}</h1></div><div class="actions">${submitted&&!signed&&currentTier()>=1?`<button class="btn primary" onclick="go('caseform','${escAttr(c.id)}')">Akte bearbeiten</button>`:''}<button class="btn" onclick="go('archive')">← Zum Archiv</button></div></div>`;
   const status=`<div class="panel archive-readonly-head"><div><span class="archive-case-no">${esc(c.stw||'—')}</span><h2>${esc(c.event||'Ohne Event')}</h2></div><span class="tag ${finalized?'archived':'invest'}">${finalized?'Archiviert':caseDisplayStatus(c)}</span></div>`;
+  const signatureField=signed?`<div class="sectiontitle">Unterschrift</div><div class="grid cols-2">${archiveField('Digital unterschrieben von',signatureEvent?.actorName||submission?.assigned_to_name||submission?.requested_by_name||'—')}${archiveField('Unterschrift am',fmtDateTime(signatureEvent?.ts||submission?.updated_at||submission?.created_at))}</div>`:'';
   const detail=`<div class="panel"><div class="archive-section-head"><h2>Akteninhalt</h2><span>${submitted&&!signed?'Bearbeitung bis zur Unterschrift möglich':'Schreibgeschützt'}</span></div>
-    <div class="grid cols-3">${archiveField('Saison',c.season)}${archiveField('Session',c.sessionType)}${archiveField('Zeitpunkt',c.incidentLap)}${archiveField('Kategorie',c.category)}${archiveField('Meldung durch',c.reportedBy)}${archiveField('Angelegt am',fmtDateTime(c.createdAt))}${archiveField('Zur Archivierung eingereicht',fmtDateTime(c.archiveWorkflow?.submittedAt))}</div>
+    <div class="grid cols-3">${archiveField('Saison',c.season)}${archiveField('Session',c.sessionType)}${archiveField('Zeitpunkt',c.incidentLap)}${archiveField('Kategorie',c.category)}${archiveField('Meldung durch',c.reportedBy)}${archiveField('Angelegt am',fmtDateTime(c.createdAt))}${archiveField('Zur Archivierung eingereicht',fmtDateTime(c.archiveWorkflow?.submittedAt))}</div>${signatureField}
     <div class="sectiontitle">Beteiligte</div><div class="grid cols-2">${archiveField('Beschuldigtes Team',teamById(c.teamInvolved)?.name)}${archiveField('Betroffener Fahrer',driverName(driver))}${archiveField('Geschädigtes Team',teamById(c.teamAffected)?.name)}${archiveField('Geschädigter Fahrer',driverName(affected))}</div>
     <div class="sectiontitle">Sachverhalt</div>${archiveField('Beschreibung des Vorfalls',c.description,true)}<div class="grid cols-2">${archiveField('Beweismittel',c.evidenceLink)}${archiveField('Anhörung',c.hearingHeld?'Durchgeführt':'Nicht dokumentiert')}</div>${archiveField('Untersuchung / Anmerkungen',c.investigationNotes,true)}<div class="grid cols-2">${archiveField('Regelverstoß',c.regulationBreach)}${archiveField('Präzedenzfall',c.precedent)}</div>
     <div class="sectiontitle">Entscheidung</div><div class="grid cols-2">${archiveField('Entscheidung',c.decision)}${archiveField('Strafpunkte',String(c.penaltyPoints||0))}${archiveField('Lizenzstatus',c.licenseStatusAfter)}${archiveField('Lizenzdetail',c.licenseStatusDetail)}</div>${archiveField('Begründung / Detail',c.decisionDetail,true)}</div>`;

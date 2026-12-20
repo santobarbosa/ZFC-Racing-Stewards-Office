@@ -474,6 +474,8 @@ test('Case review handoff exposes review and signature routes and gates the comp
   const panel=vm.runInContext(`caseSubmissionPanel({id:'case-1'})`,context);
   assert.match(panel,/Akte speichern &amp; zur Prüfung einsenden/);
   assert.match(panel,/Akte speichern &amp; zur Unterschrift einsenden/);
+  vm.runInContext(`AUTH.profile={id:'manager-1',display_name:'Max Manager',access_tier:3,access_role:'tier3_manager'};`,context);
+  assert.match(vm.runInContext(`caseSubmissionPanel({id:'case-1'})`,context),/Akte speichern &amp; direkt unterschreiben/);
   vm.runInContext(`DB.caseSubmissions=[{id:'submission-1',case_id:'case-1',route:'signature',status:'awaiting_signature',created_at:'2026-12-15T10:00:00Z'}];`,context);
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'case-1',status:'Entschieden'})`,context),false);
   vm.runInContext(`DB.caseSubmissions[0].status='signed';`,context);
@@ -569,6 +571,35 @@ test('Review and signature submissions enter the Application Center with the exp
     assert.match(center,new RegExp(label));
     assert.match(center,/STW-123456/);
   }
+});
+
+test('A Tier-3 Manager can submit and sign a case directly with the profile name',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'manager-1',display_name:'Max Manager',access_tier:3,access_role:'tier3_manager'};
+    DB.cases=[{id:'case-direct-sign',stw:'STW-DIRECT',event:'GP Test',description:'Vollständig geprüft',createdById:'manager-1'}];
+    DB.caseSubmissions=[];
+    window.prompt=()=> 'Mit direkter Unterschrift eingereicht.';
+    render=()=>{};
+    showAccessNotice=message=>{lastSubmissionNotice=message;};
+    const submissionQuery={
+      select(){return this;},eq(){return this;},order(){return this;},limit(){return this;},
+      maybeSingle:async()=>({data:null,error:null}),
+      insert(payload){return {select(){return {single:async()=>({data:{id:'submission-direct',...payload},error:null})};}};}
+    };
+    SUPABASE.client={from:table=>{if(table!=='zfc_case_submissions') throw new Error('Unexpected table '+table);return submissionQuery;}};
+  `,context);
+  await vm.runInContext(`submitCaseForReview('case-direct-sign','signature')`,context);
+  const submission=JSON.parse(JSON.stringify(vm.runInContext('DB.caseSubmissions[0]',context)));
+  assert.equal(submission.status,'signed');
+  assert.equal(submission.route,'signature');
+  assert.equal(submission.history.at(-1).action,'submitted_and_signed');
+  assert.equal(submission.history.at(-1).actorName,'Max Manager');
+  assert.match(vm.runInContext('lastSubmissionNotice',context),/mit meiner Unterschrift/i);
+  assert.match(vm.runInContext(`caseSubmissionPanel(DB.cases[0])`,context),/Digitale Unterschrift:[\s\S]*Max Manager/);
+  const migration=fs.readFileSync(require.resolve('../supabase/migrations/20261220000000_direct_manager_case_signature.sql'),'utf8');
+  assert.match(migration,/submitted_and_signed/);
+  assert.match(migration,/actor\.access_role='tier3_manager'/);
 });
 
 test('Every tier can save a new regular case with server-required creator and initial status fields',async()=>{
