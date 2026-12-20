@@ -150,18 +150,52 @@ test('Signed and archived cases stay locked against warning changes',async()=>{
     AUTH.profile={id:'tier-1-user',access_tier:1};
     DB.cases=[
       {id:'signed-case',stw:'STW-1',history:[],warningDocuments:[]},
-      {id:'archived-case',stw:'STW-2',status:'Archiviert',history:[],warningDocuments:[]}
+      {id:'archived-case',stw:'STW-2',status:'Archiviert',history:[],warningDocuments:[]},
+      {id:'pending-case',stw:'STW-3',history:[],warningDocuments:[]},
+      {id:'returned-case',stw:'STW-4',history:[],warningDocuments:[]}
     ];
-    DB.caseSubmissions=[{case_id:'signed-case',status:'signed'}];
+    DB.caseSubmissions=[
+      {case_id:'signed-case',status:'signed'},
+      {case_id:'pending-case',status:'awaiting_review'},
+      {case_id:'returned-case',status:'returned',assigned_to:'tier-1-user'}
+    ];
     let warningAccessMessage='';
     showAccessNotice=message=>{warningAccessMessage=message;};
   `,context);
   assert.equal(vm.runInContext(`caseCanAddWarning(DB.cases[0])`,context),false);
   assert.equal(vm.runInContext(`caseCanAddWarning(DB.cases[1])`,context),false);
+  assert.equal(vm.runInContext(`caseCanAddWarning(DB.cases[2])`,context),false);
+  assert.equal(vm.runInContext(`caseCanAddWarning(DB.cases[3])`,context),true);
   assert.match(vm.runInContext(`pageWarningForm('signed-case')`,context),/nicht mehr geändert/);
   await vm.runInContext(`saveWarning('signed-case')`,context);
-  assert.match(vm.runInContext('warningAccessMessage',context),/schreibgeschützt/);
+  assert.match(vm.runInContext('warningAccessMessage',context),/Prüfablauf gesperrt/);
   assert.equal(vm.runInContext('DB.cases[0].warningDocuments.length',context),0);
+});
+
+test('A workflow rejection while saving a warning is reported and rolled back',async()=>{
+  const context=createAppContext();
+  context.console={...console,error(){}};
+  vm.runInContext(`
+    window.localStorage={setItem(){}};
+    window.alert=()=>{};
+    AUTH.profile={id:'tier-1-user',access_tier:1};
+    DB.cases=[{id:'case-1',warningDocuments:[],history:[]}];
+    DB.caseActivityLog=[];
+    SUPABASE.client={};SUPABASE.lastSyncError=null;
+    let warningAccessMessage='';
+    showAccessNotice=message=>{warningAccessMessage=message;};
+    document.getElementById=id=>({
+      w_driver:{value:'Alex Racer'},w_team:{value:'Team'},w_date:{value:'2026-12-20'},
+      w_category:{value:'0'},w_text:{value:'Individuell formulierter Verwarnungstext.'},
+      w_steward:{value:'Steward'},w_note:{value:''}
+    }[id]||null);
+    persist.cases=async()=>{SUPABASE.lastSyncError=new Error('Workflow-Prüfung abgelehnt');};
+  `,context);
+  await vm.runInContext(`saveWarning('case-1')`,context);
+  assert.equal(vm.runInContext('DB.cases[0].warningDocuments.length',context),0);
+  assert.equal(vm.runInContext('DB.cases[0].history.length',context),0);
+  assert.equal(vm.runInContext('DB.caseActivityLog.length',context),0);
+  assert.match(vm.runInContext('warningAccessMessage',context),/Workflow-Prüfung abgelehnt/);
 });
 
 test('Tier 3 HR profile includes staff lifecycle, checklists, training, and review workflows',()=>{
@@ -271,7 +305,7 @@ test('Archive submission remains editable until a Tier-3 Manager signs and final
   assert.match(caseForm,/Akte schliessen &amp; zum Archiv einsenden/);
   const submittedForm=vm.runInContext(`pageCaseForm(${JSON.stringify({...caseData,id:'case-archive-pending',archiveWorkflow:{status:'submitted',history:[]}})})`,context);
   assert.match(submittedForm,/Akte bearbeiten/);
-  assert.match(submittedForm,/Zur Unterschrift einsenden/);
+  assert.match(submittedForm,/Akte speichern &amp; zur Unterschrift einsenden/);
   assert.doesNotMatch(submittedForm,/Akteninhalt<\/h2><span>Schreibgeschützt/);
   const archiveMigration=fs.readFileSync(require.resolve('../supabase/migrations/20261109020000_direct_case_archive_tier3.sql'),'utf8');
   assert.match(archiveMigration,/Eine Akte kann nur einmalig durch Tier 2 oder Tier 3 eingereicht werden/);
@@ -438,8 +472,8 @@ test('Case review handoff exposes review and signature routes and gates the comp
   const context=createAppContext();
   vm.runInContext(`AUTH.profile={id:'staff-1',display_name:'Mitarbeiter',access_tier:1};DB.caseSubmissions=[];`,context);
   const panel=vm.runInContext(`caseSubmissionPanel({id:'case-1'})`,context);
-  assert.match(panel,/Zur Prüfung einsenden/);
-  assert.match(panel,/Zur Unterschrift einsenden/);
+  assert.match(panel,/Akte speichern &amp; zur Prüfung einsenden/);
+  assert.match(panel,/Akte speichern &amp; zur Unterschrift einsenden/);
   vm.runInContext(`DB.caseSubmissions=[{id:'submission-1',case_id:'case-1',route:'signature',status:'awaiting_signature',created_at:'2026-12-15T10:00:00Z'}];`,context);
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'case-1',status:'Entschieden'})`,context),false);
   vm.runInContext(`DB.caseSubmissions[0].status='signed';`,context);
@@ -475,19 +509,66 @@ test('A complete case PDF remains unavailable until approval',()=>{
   assert.equal(vm.runInContext(`caseBundleAllowed({id:'legacy',status:'Entschieden'})`,context),true);
 });
 
-test('Tier 1+ can open regular cases and submit new ones for review or signature',async()=>{
+test('A completed case exposes review and signature handoff after its dossier content',async()=>{
   const context=createAppContext();
-  vm.runInContext(`AUTH.profile={id:'tier-1',access_tier:1};let handoffCalls=[];saveCase=async(...args)=>{handoffCalls.push(['save',...args]);return 'case-new';};submitCaseForReview=async(...args)=>handoffCalls.push(['submit',...args]);`,context);
+  vm.runInContext(`
+    AUTH.profile={id:'tier-1',access_tier:1};
+    DB.cases=[{id:'case-complete',stw:'STW-123456',status:'Offen',event:'Monaco',description:'Vorfall',history:[],warningDocuments:[{id:'warning-1',category:'Kollision'}]}];
+    DB.caseSubmissions=[];
+    caseDocumentsPanel=()=>'';caseProcessRequestBanner=()=>'';
+    let handoffCalls=[];
+    saveCase=async(...args)=>{handoffCalls.push(['save',...args]);return 'case-complete';};
+    submitCaseForReview=async(...args)=>handoffCalls.push(['submit',...args]);
+    ROUTE={page:'caseform',id:'case-complete'};
+  `,context);
   assert.equal(vm.runInContext(`canAccessPage('caseform')`,context),true);
   assert.equal(vm.runInContext(`documentCanCreate({id:'case-1',caseType:'steward'},'',null)`,context),true);
-  assert.match(vm.runInContext('pageCaseList()',context),/\+ Neue Akte/);
-  const form=vm.runInContext('pageCaseForm(null)',context);
-  assert.match(form,/Speichern &amp; zur Prüfung einsenden/);
-  assert.match(form,/Speichern &amp; zur Unterschrift einsenden/);
-  await vm.runInContext(`saveNewCaseAndSubmit('signature')`,context);
+  const form=vm.runInContext(`pageCaseForm(DB.cases[0])`,context);
+  const warningPosition=form.indexOf('Verwarnungen in dieser Akte');
+  const submissionPosition=form.indexOf('Aktenübergabe');
+  assert.ok(warningPosition>=0&&submissionPosition>warningPosition,'submission actions should follow the warning list');
+  assert.match(form,/Akte speichern &amp; zur Prüfung einsenden/);
+  assert.match(form,/Akte speichern &amp; zur Unterschrift einsenden/);
+  await vm.runInContext(`saveCaseAndSubmit('signature')`,context);
   assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('handoffCalls',context))),[
-    ['save','',false],['submit','case-new','signature']
+    ['save','case-complete',false],['submit','case-complete','signature']
   ]);
+  const newForm=vm.runInContext('pageCaseForm(null)',context);
+  assert.match(newForm,/Speichere zuerst die Grunddaten/);
+  assert.doesNotMatch(newForm,/Speichern &amp; zur Unterschrift einsenden/);
+});
+
+test('Review and signature submissions enter the Application Center with the expected status',async()=>{
+  for(const [route,status,label] of [
+    ['review','awaiting_review','Zur Prüfung eingereicht'],
+    ['signature','awaiting_signature','Zur Unterschrift eingereicht']
+  ]){
+    const context=createAppContext();
+    vm.runInContext(`
+      AUTH.profile={id:'tier-1-user',display_name:'Tier 1',access_tier:1};
+      DB.cases=[{id:'case-1',stw:'STW-123456',event:'Monaco',description:'Vollständiger Vorgang',createdById:'tier-1-user'}];
+      DB.caseSubmissions=[];
+      let insertedSubmission=null;
+      window.prompt=()=> 'Akte vollständig geprüft.';
+      render=()=>{};
+      showAccessNotice=message=>{lastSubmissionNotice=message;};
+      const submissionQuery={
+        select(){return this;},eq(){return this;},order(){return this;},limit(){return this;},
+        maybeSingle:async()=>({data:null,error:null}),
+        insert(payload){insertedSubmission=payload;return {select(){return {single:async()=>({data:{id:'submission-1',...payload},error:null})};}};}
+      };
+      SUPABASE.client={from:table=>{if(table!=='zfc_case_submissions') throw new Error('Unexpected table '+table);return submissionQuery;}};
+    `,context);
+    await vm.runInContext(`submitCaseForReview('case-1','${route}')`,context);
+    const submission=JSON.parse(JSON.stringify(vm.runInContext('DB.caseSubmissions[0]',context)));
+    assert.equal(submission.route,route);
+    assert.equal(submission.status,status);
+    assert.equal(submission.history[0].reason,'Akte vollständig geprüft.');
+    vm.runInContext(`AUTH.profile={id:'tier-3-reviewer',access_tier:3};CASE_REVIEW.profilesLoaded=true;DB.caseReviewProfiles=[];`,context);
+    const center=vm.runInContext('pageCaseReviewCenter()',context);
+    assert.match(center,new RegExp(label));
+    assert.match(center,/STW-123456/);
+  }
 });
 
 test('Every tier can save a new regular case with server-required creator and initial status fields',async()=>{

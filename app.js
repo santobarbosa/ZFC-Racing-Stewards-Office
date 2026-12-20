@@ -59,10 +59,11 @@ function defaultTeams(){
     {id:'cadillac',name:'Cadillac',color:'#8A8D8F',country:'USA'},
   ];
 }
-async function saveNewCaseAndSubmit(route){
-  if(currentTier()>=3){ showAccessNotice('Tier 3 kann direkt im Application Center prüfen und unterschreiben.'); return; }
+async function saveCaseAndSubmit(route){
+  if(currentTier()>=3){ showAccessNotice('Tier 3 bearbeitet Aktenübergaben direkt im Application Center.'); return; }
   if(!['review','signature'].includes(route)){ showAccessNotice('Ungültiger Übergabeweg.'); return; }
-  const savedCaseId=await saveCase(ROUTE.id||'',false);
+  if(!ROUTE.id){ showAccessNotice('Bitte speichere die Akte zuerst. Danach kannst du Verwarnungen und weitere Unterlagen ergänzen und sie am Aktenende einsenden.'); return; }
+  const savedCaseId=await saveCase(ROUTE.id,false);
   if(!savedCaseId) return;
   await submitCaseForReview(savedCaseId,route);
 }
@@ -1056,9 +1057,9 @@ function caseSubmissionPanel(c){
   const canSubmit=active?editable:!submission;
   const history=Array.isArray(submission?.history)?submission.history:[];
   return `<section class="panel case-submission-panel"><div class="case-submission-heading"><div><span class="eyebrow">Prüfung &amp; Unterschrift</span><h2>Aktenübergabe</h2></div><span class="tag ${terminal?'decided':active?'invest':'open'}">${esc(caseSubmissionStatusLabel(submission?.status))}</span></div>
-    ${submission?`<p>${submission.route==='signature'?'Unterschriftsweg':'Prüfweg'} · Eingereicht von ${esc(submission.requested_by_name||'Mitarbeitenden')} · ${fmtDateTime(submission.updated_at||submission.created_at)}${submission.assigned_to_name?` · Zuständig: ${esc(submission.assigned_to_name)}`:''}</p>${submission.review_note?`<p class="note"><strong>Tier-3-Vermerk:</strong> ${esc(submission.review_note)}</p>`:''}${history.length?`<details><summary>Übergabeverlauf</summary><ol>${history.slice().reverse().map(item=>`<li>${fmtDateTime(item.ts)} · ${esc(item.actorName||'—')} · ${esc(item.actionLabel||item.action)} — ${esc(item.reason||'')}</li>`).join('')}</ol></details>`:''}`:'<p>Reiche die Akte zur fachlichen Prüfung oder zur Unterschrift im Tier-3 Application Center ein.</p>'}
+    ${submission?`<p>${submission.route==='signature'?'Unterschriftsweg':'Prüfweg'} · Eingereicht von ${esc(submission.requested_by_name||'Mitarbeitenden')} · ${fmtDateTime(submission.updated_at||submission.created_at)}${submission.assigned_to_name?` · Zuständig: ${esc(submission.assigned_to_name)}`:''}</p>${submission.review_note?`<p class="note"><strong>Tier-3-Vermerk:</strong> ${esc(submission.review_note)}</p>`:''}${history.length?`<details><summary>Übergabeverlauf</summary><ol>${history.slice().reverse().map(item=>`<li>${fmtDateTime(item.ts)} · ${esc(item.actorName||'—')} · ${esc(item.actionLabel||item.action)} — ${esc(item.reason||'')}</li>`).join('')}</ol></details>`:''}`:'<p>Reiche die fertige Akte mit ihren Verwarnungen und Unterlagen zur Prüfung oder Unterschrift im Tier-3 Application Center ein.</p>'}
     ${currentTier()>=3?'<button class="btn" onclick="go(\'case-review-center\')">Application Center öffnen</button>':''}
-    ${canSubmit&&currentTier()<3?`<div class="actions"><button class="btn primary" onclick="submitCaseForReview('${esc(c.id)}','review')">${editable?'Erneut zur Prüfung senden':'Zur Prüfung einsenden'}</button><button class="btn gold" onclick="submitCaseForReview('${esc(c.id)}','signature')">${editable?'Erneut zur Unterschrift senden':'Zur Unterschrift einsenden'}</button></div>`:''}
+    ${canSubmit&&currentTier()<3?`<div class="actions"><button class="btn primary" onclick="saveCaseAndSubmit('review')">${editable?'Änderungen speichern &amp; erneut zur Prüfung senden':'Akte speichern &amp; zur Prüfung einsenden'}</button><button class="btn gold" onclick="saveCaseAndSubmit('signature')">${editable?'Änderungen speichern &amp; erneut zur Unterschrift senden':'Akte speichern &amp; zur Unterschrift einsenden'}</button></div>`:''}
   </section>`;
 }
 async function actOnProcessCase(caseId,action){
@@ -2694,7 +2695,6 @@ function pageCaseForm(existing){
     <div class="dossier-body">
 
       ${caseProcessRequestBanner(c)}
-      ${!isNew?caseSubmissionPanel(c):''}
       ${c.processCode?processWorkflowPanel(c):''}
       ${!isNew?caseDocumentsPanel(c):''}
       <div class="sectiontitle">Grunddaten</div>
@@ -2740,7 +2740,7 @@ function pageCaseForm(existing){
       </div>
 
       ${!isNew&&currentTier()>=2?caseFinancialAssessmentPanel(c):''}
-      ${isNew ? '<div class="panel" style="margin-top:26px;margin-bottom:0;"><h2>Akte zuerst <b>anlegen</b></h2><p style="margin:0;color:var(--grey);">Trage die Grunddaten und eine objektive Fallbeschreibung ein. Nach dem Anlegen wird die Akte mit Status „Neu“ gespeichert und kann anschließend vollständig ausgewertet werden.</p></div>' : c.processCode?'<div class="note">Entscheidungen und Freigaben bei Prozessakten werden ausschließlich über den Zuständigkeits- und Freigabebereich oben dokumentiert.</div>':currentTier()<2?'<div class="note">Tier 1 kann Sachverhalt und Belege ergänzen. Entscheidungen, Statusänderungen und Sanktionen sind der unabhängigen Tier-2-Prüfung vorbehalten.</div>':'<div class="sectiontitle">Entscheidung</div>'}
+      ${isNew ? '<div class="panel" style="margin-top:26px;margin-bottom:0;"><h2>Akte zuerst <b>anlegen</b></h2><p style="margin:0;color:var(--grey);">Speichere zuerst die Grunddaten und Fallbeschreibung. Ergänze danach Verwarnungen und weitere Unterlagen. Am Ende der Akte kannst du sie zur Prüfung oder Unterschrift einsenden.</p></div>' : c.processCode?'<div class="note">Entscheidungen und Freigaben bei Prozessakten werden ausschließlich über den Zuständigkeits- und Freigabebereich oben dokumentiert.</div>':currentTier()<2?'<div class="note">Tier 1 kann Sachverhalt und Belege ergänzen. Entscheidungen, Statusänderungen und Sanktionen sind der unabhängigen Tier-2-Prüfung vorbehalten.</div>':'<div class="sectiontitle">Entscheidung</div>'}
       ${isNew||c.processCode||!canEditDecision ? '' : `
       <div class="grid cols-2">
         <div class="field"><label>Entscheidung</label><select id="f_decision">${selectOptions(DECISIONS, c.decision)}</select></div>
@@ -2771,11 +2771,10 @@ function pageCaseForm(existing){
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:26px;border-top:1px solid var(--line);padding-top:20px;">
         <button class="btn primary" onclick="saveCase('${c.id||''}', false)">${isNew?'Akte anlegen':'Akte speichern'}</button>
         <button class="btn" onclick="saveCase('${c.id||''}', true)">Speichern &amp; schließen</button>
-        ${isNew&&currentTier()<3?`<button class="btn gold" onclick="saveNewCaseAndSubmit('review')">Speichern &amp; zur Prüfung einsenden</button><button class="btn gold" onclick="saveNewCaseAndSubmit('signature')">Speichern &amp; zur Unterschrift einsenden</button>`:''}
         ${!isNew? `<button class="btn gold" ${caseBundleAllowed(c)?'':'disabled title="Erst nach Freigabe verfügbar"'} onclick="downloadCaseBundle('${c.id}')">${caseBundleAllowed(c)?'Gesamte Akte als PDF erstellen':'Gesamtakte nach Freigabe verfügbar'}</button>${currentTier()>=1&&caseCanAddWarning(c)?`<button class="btn gold" onclick="go('warningform','${c.id}')">Verwarnung setzen</button>`:''}${!c.processCode?`<button class="btn gold" onclick="openTier3EscalationDialog('${c.id}')">Fall weiterleiten</button>`:''}<button class="btn" onclick="sendCaseDiscordNotification('${c.id}')">An Discord senden</button>` : ''}
         ${!isNew&&currentTier()>=3? `<button class="btn danger" onclick="deleteCase('${c.id}')">Akte / Vorgang endgültig löschen</button>` : ''}
       </div>
-      ${!isNew ? `<div class="sectiontitle">Verwarnungen in dieser Akte</div>${c.warningDocuments?.length ? `<table><thead><tr><th>Datum</th><th>Kategorie</th><th>Fahrer</th><th></th></tr></thead><tbody>${c.warningDocuments.map((warning,index)=>`<tr><td>${fmtDate(warning.createdAt)}</td><td>${esc(warning.category)}</td><td>${esc(warning.driverName||'—')}</td><td><button class="btn small gold" onclick="printWarning('${c.id}',${index})">PDF öffnen</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Noch keine schriftliche Verwarnung in dieser Akte abgelegt.</div>'}` : ''}
+      ${!isNew ? `<div class="sectiontitle">Verwarnungen in dieser Akte</div>${c.warningDocuments?.length ? `<table><thead><tr><th>Datum</th><th>Kategorie</th><th>Fahrer</th><th></th></tr></thead><tbody>${c.warningDocuments.map((warning,index)=>`<tr><td>${fmtDate(warning.createdAt)}</td><td>${esc(warning.category)}</td><td>${esc(warning.driverName||'—')}</td><td><button class="btn small gold" onclick="printWarning('${c.id}',${index})">PDF öffnen</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Noch keine schriftliche Verwarnung in dieser Akte abgelegt.</div>'}${caseSubmissionPanel(c)}` : ''}
     </div>
   </div>
   `;
@@ -3762,10 +3761,15 @@ async function saveDocumentClosureRoute(caseId){
 }
 
 function caseCanAddWarning(c){
-  return Boolean(c)
-    && c.archiveWorkflow?.status!=='archived'
-    && c.status!=='Archiviert'
-    && caseSubmissionFor(c.id)?.status!=='signed';
+  if(!c||c.archiveWorkflow?.status==='archived'||c.status==='Archiviert') return false;
+  const submission=caseSubmissionFor(c.id);
+  if(submission?.status==='signed') return false;
+  if(submission&&currentTier()<3&&submission.status!=='approved'){
+    const actorId=AUTH.profile?.id||AUTH.session?.user?.id||'';
+    const assignedForCorrection=['returned','forwarded'].includes(submission.status)&&submission.assigned_to===actorId;
+    if(!assignedForCorrection) return false;
+  }
+  return true;
 }
 function warningTemplate(caseId, categoryIndex){
   const c=DB.cases.find(item=>item.id===caseId), driver=driverById(c?.driverInvolved), team=teamById(c?.teamInvolved);
@@ -3776,7 +3780,7 @@ function warningTemplate(caseId, categoryIndex){
 }
 function pageWarningForm(caseId){
   const c=DB.cases.find(item=>item.id===caseId); if(!c) return '<div class="empty"><b>Akte nicht gefunden</b></div>';
-  if(!caseCanAddWarning(c)) return '<div class="empty"><b>Diese Akte ist unterschrieben oder endgültig archiviert und kann nicht mehr geändert werden.</b></div>';
+  if(!caseCanAddWarning(c)) return '<div class="empty"><b>Diese Akte ist im Prüfablauf gesperrt, unterschrieben oder endgültig archiviert und kann nicht mehr geändert werden.</b></div>';
   const driver=driverById(c.driverInvolved), team=teamById(c.teamInvolved);
   return `<div class="pagehead"><div><div class="eyebrow">${esc(c.stw)} · Schriftliche Maßnahme</div><h1>Verwarnung setzen</h1></div><div class="actions"><button class="btn" onclick="go('caseform','${c.id}')">← Zur Akte</button></div></div><div class="panel"><h2>Schriftliche <b>Verwarnung</b></h2><p style="color:var(--grey);margin-top:-4px;">Alle Tier-Stufen können eine Verwarnung in dieser Akte dokumentieren. Wähle eine Kategorie; der individuell formulierte Text lässt sich vor dem Speichern anpassen.</p><div class="grid cols-3"><div class="field"><label>Betroffener Fahrer</label><input id="w_driver" type="text" value="${esc(driverName(driver)==='—'?'':driverName(driver))}" placeholder="Fahrername"></div><div class="field"><label>Team</label><input id="w_team" type="text" value="${esc(team?.name||'')}" placeholder="Team"></div><div class="field"><label>Datum</label><input id="w_date" type="date" value="${today()}"></div></div><div class="field"><label>Kategorie</label><select id="w_category" onchange="updateWarningTemplate('${c.id}')">${WARNING_CATEGORIES.map((item,index)=>`<option value="${index}">${String(index+1).padStart(2,'0')} · ${esc(item)}</option>`).join('')}</select></div><div class="field"><label>Verwarnungstext</label><textarea id="w_text" style="min-height:260px;">${esc(warningTemplate(c.id,0))}</textarea></div><div class="grid cols-2"><div class="field"><label>Vorsitzender Steward</label><input id="w_steward" type="text" placeholder="Name des Stewards"></div><div class="field"><label>Zusätzliche Notiz (optional)</label><input id="w_note" type="text" placeholder="z. B. Hinweis im Fahrerbriefing"></div></div><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px;"><button class="btn gold" onclick="createWarningPdf('${c.id}')">PDF erstellen</button><button class="btn primary" onclick="saveWarning('${c.id}')">Verwarnung in Akte speichern</button></div></div>`;
 }
@@ -3794,11 +3798,13 @@ async function saveWarning(caseId){
     return;
   }
   if(!caseCanAddWarning(c)){
-    showAccessNotice('Unterschriebene oder endgültig archivierte Akten sind schreibgeschützt.');
+    showAccessNotice('Diese Akte ist im Prüfablauf gesperrt, unterschrieben oder endgültig archiviert.');
     return;
   }
   const warning=warningFromForm(caseId);
   if(!warning.driverName||!warning.text){ alert('Bitte Fahrer und Verwarnungstext ausfüllen.'); return; }
+  const previousCase=cloneState(c);
+  const previousActivityLog=cloneState(DB.caseActivityLog);
   warning.createdById=actorId;
   warning.createdByTier=currentTier();
   c.warningDocuments=Array.isArray(c.warningDocuments)?c.warningDocuments:[];
@@ -3806,8 +3812,20 @@ async function saveWarning(caseId){
   c.updatedAt=Date.now();
   c.history=c.history||[];
   c.history.push({ts:Date.now(),text:`Schriftliche Verwarnung abgelegt: ${warning.category}`,actorId,actorTier:currentTier()});
-  addCaseActivity(c,`Schriftliche Verwarnung abgelegt: ${warning.category}`);
-  await persist.cases();
+  try{
+    addCaseActivity(c,`Schriftliche Verwarnung abgelegt: ${warning.category}`,false);
+    await persist.cases();
+    if(SUPABASE.client&&SUPABASE.lastSyncError) throw SUPABASE.lastSyncError;
+  }catch(error){
+    const index=DB.cases.findIndex(item=>item.id===caseId);
+    if(index>=0) DB.cases[index]=previousCase;
+    DB.caseActivityLog=previousActivityLog;
+    saveKey(KEYS.cases,DB.cases);
+    saveKey(KEYS.caseActivityLog,DB.caseActivityLog);
+    console.error('Warning save failed',error);
+    showAccessNotice(`Verwarnung konnte nicht gespeichert werden. ${error?.message||'Bitte Verbindung und Workflow-Berechtigung prüfen.'}`);
+    return;
+  }
   go('caseform',caseId);
 }
 function printWarning(caseId,index){ const c=DB.cases.find(item=>item.id===caseId), warning=c?.warningDocuments?.[index]; if(c&&warning) printDoc(warningDocumentHtml(c,warning)); }
