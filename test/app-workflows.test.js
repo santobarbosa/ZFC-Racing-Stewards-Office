@@ -93,6 +93,77 @@ test('Tier 2 can view Tier 1 areas and Tier 3 can view every registered area',()
   assert.equal(vm.runInContext(`Object.keys(PAGE_TIERS).every(canAccessPage)`,context),true);
 });
 
+test('Every tier can set a warning on an editable case with category-specific text',async()=>{
+  const context=createAppContext();
+  for(const tier of [1,2,3]){
+    vm.runInContext(`AUTH.profile={id:'tier-${tier}',access_tier:${tier}};`,context);
+    assert.equal(vm.runInContext(`canAccessPage('warningform')`,context),true);
+  }
+  assert.equal(vm.runInContext('WARNING_CATEGORIES.length',context),30);
+  assert.equal(vm.runInContext('new Set(WARNING_TEXTS).size',context),30);
+  const texts=JSON.parse(JSON.stringify(vm.runInContext('WARNING_TEXTS',context)));
+  assert.match(texts[0],/Verteidigungslinie/);
+  assert.match(texts[3],/Überlappung/);
+  assert.match(texts[17],/Kurvenradius/);
+  assert.match(texts[29],/wiederkehrendes Muster/);
+  assert.doesNotMatch(texts.join(' '),/Mangel an Rennintelligenz\. Die Positionen/);
+
+  vm.runInContext(`
+    AUTH.profile={id:'tier-1-user',display_name:'Tier 1',access_tier:1};
+    DB.cases=[{id:'own-process-case',stw:'STW-123456',event:'Monaco',sessionType:'Rennen',incidentLap:'Runde 4',description:'Vorfallbeschreibung',driverInvolved:'driver-1',teamInvolved:'team-1',processCode:'D1',createdById:'tier-1-user',history:[]}];
+    DB.drivers=[{id:'driver-1',firstName:'Alex',lastName:'Racer'}];
+    DB.teams=[{id:'team-1',name:'Test Team'}];
+    DB.caseActivityLog=[];
+    let warningRoute=null, warningAccessMessage='';
+    go=(page,id)=>{warningRoute={page,id};};
+    showAccessNotice=message=>{warningAccessMessage=message;};
+    addCaseActivity=()=>{};
+    persist.cases=async()=>true;
+    caseProcessRequestBanner=()=>'';caseSubmissionPanel=()=>'';processWorkflowPanel=()=>'';caseDocumentsPanel=()=>''
+    document.getElementById=id=>({
+      w_driver:{value:'Alex Racer'},w_team:{value:'Test Team'},w_date:{value:'2026-12-20'},
+      w_category:{value:'3'},w_text:{value:'Bitte die sichere Überlappung abwarten.'},
+      w_steward:{value:'Steward A'},w_note:{value:''}
+    }[id]||null);
+  `,context);
+  const form=vm.runInContext(`pageWarningForm('own-process-case')`,context);
+  assert.match(form,/Alle Tier-Stufen/);
+  assert.match(form,/Angriff ohne ausreichende Überlappung/);
+  const caseForm=vm.runInContext(`pageCaseForm(DB.cases[0])`,context);
+  assert.match(caseForm,/Verwarnung setzen/);
+  for(const tier of [1,2,3]){
+    vm.runInContext(`AUTH.profile={id:'tier-${tier}-user',display_name:'Tier ${tier}',access_tier:${tier}};`,context);
+    await vm.runInContext(`saveWarning('own-process-case')`,context);
+  }
+  const saved=JSON.parse(JSON.stringify(vm.runInContext(`DB.cases[0].warningDocuments`,context)));
+  assert.equal(saved.length,3);
+  assert.deepEqual(saved.map(warning=>warning.createdByTier),[1,2,3]);
+  assert.deepEqual(saved.map(warning=>warning.createdById),['tier-1-user','tier-2-user','tier-3-user']);
+  assert.ok(saved.every(warning=>warning.category==='Angriff ohne ausreichende Überlappung'&&warning.caseId==='own-process-case'));
+  assert.equal(JSON.parse(JSON.stringify(vm.runInContext('warningRoute',context))).page,'caseform');
+  assert.equal(vm.runInContext('warningAccessMessage',context),'');
+});
+
+test('Signed and archived cases stay locked against warning changes',async()=>{
+  const context=createAppContext();
+  vm.runInContext(`
+    AUTH.profile={id:'tier-1-user',access_tier:1};
+    DB.cases=[
+      {id:'signed-case',stw:'STW-1',history:[],warningDocuments:[]},
+      {id:'archived-case',stw:'STW-2',status:'Archiviert',history:[],warningDocuments:[]}
+    ];
+    DB.caseSubmissions=[{case_id:'signed-case',status:'signed'}];
+    let warningAccessMessage='';
+    showAccessNotice=message=>{warningAccessMessage=message;};
+  `,context);
+  assert.equal(vm.runInContext(`caseCanAddWarning(DB.cases[0])`,context),false);
+  assert.equal(vm.runInContext(`caseCanAddWarning(DB.cases[1])`,context),false);
+  assert.match(vm.runInContext(`pageWarningForm('signed-case')`,context),/nicht mehr geändert/);
+  await vm.runInContext(`saveWarning('signed-case')`,context);
+  assert.match(vm.runInContext('warningAccessMessage',context),/schreibgeschützt/);
+  assert.equal(vm.runInContext('DB.cases[0].warningDocuments.length',context),0);
+});
+
 test('Tier 3 HR profile includes staff lifecycle, checklists, training, and review workflows',()=>{
   const context=createAppContext();
   vm.runInContext(`AUTH.profile={id:'reviewer',access_tier:3};HR.loaded=true;HR.profiles=[{id:'employee-1',display_name:'Racing Steward',email:'staff@example.test',position:'Steward',access_tier:1,created_at:'2026-01-01'}];HR.staffRecords=[];HR.reviews=[];HR.training=[];HR.activity=[];`,context);

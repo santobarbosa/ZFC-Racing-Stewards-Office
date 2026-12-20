@@ -110,7 +110,38 @@ const CATEGORIES = [
 const WARNING_CATEGORIES = [
   'Unnötiges Verteidigen ohne realistische Chance','Zu spätes Erkennen eines Überholmanövers','Fehlende Übersicht im Zweikampf','Angriff ohne ausreichende Überlappung','Überoptimistischer Bremspunkt','Überstürztes Zurückerobern einer Position','Nichtbeachten des Fahrzeugabstands','Unklare Linienwahl im Verkehr','Unnötiger Spurwechsel auf der Geraden','Fehlerhafte Priorisierung von Risiko und Vorteil','Nichtbeachten des besseren Kurvenausganges','Zu aggressives Einlenken neben einem Fahrzeug','Mangelhafte Vorbereitung eines Überholversuchs','Fehlende Anpassung an Reifen und Fahrzeugzustand','Ignorieren einer erkennbaren Gefahrensituation','Unnötiges Beschleunigen in eine unsichere Lücke','Fehlende Geduld hinter einem langsameren Fahrzeug','Falsche Einschätzung der Kurvengeschwindigkeit','Nichtbeachten des toten Winkels','Unnötiges Abdrängen im Positionskampf','Fehlende Reaktion auf einen Fehler des Gegners','Unkontrollierter Angriff nach dem Bremspunkt','Vermeidbares Fahren auf der falschen Linie','Mangelnde Beurteilung der Verkehrsdichte','Unnötige Reaktion auf einen Positionsverlust','Fehlende Rücksicht nach einem Fahrfehler','Nichtbeachten der Rennphase','Unnötige Provokation im Zweikampf','Fehlende Kommunikation bei Team- oder Verkehrssituation','Wiederholter Mangel an Rennintelligenz'
 ];
-const WARNING_TEXT = 'Der Fahrer zeigte in der beschriebenen Situation einen vermeidbaren Mangel an Rennintelligenz. Die Positionen, Abstände, verfügbare Fahrbahn und das Risiko des Manövers wurden nicht ausreichend bewertet. Eine kontrollierte, vorausschauende und für alle Beteiligten sichere Entscheidung wäre möglich gewesen. Der Fahrer wird aufgefordert, vergleichbare Situationen künftig mit größerer Übersicht, Geduld und angemessener Risikoabwägung zu beurteilen.';
+const WARNING_TEXTS = [
+  'Eine Verteidigungslinie ist nur dann sinnvoll, wenn sie kontrolliert gefahren werden kann und den Angriff nicht unverhältnismäßig gefährdet. Künftig ist der Positionsgewinn gegen das Risiko für beide Fahrzeuge abzuwägen.',
+  'Der Angriff des nachfolgenden Fahrzeugs wurde zu spät in die eigene Einschätzung einbezogen. Bitte Spiegel, Seitenraum und Annäherung frühzeitig beobachten, damit eine ruhige und vorhersehbare Reaktion möglich bleibt.',
+  'Im direkten Zweikampf fehlte der notwendige Überblick über Position und Bewegungen beider Fahrzeuge. Vor dem nächsten Richtungs- oder Bremsmanöver ist die Situation vollständig zu erfassen.',
+  'Zum Zeitpunkt des Angriffs bestand noch keine ausreichende Überlappung für ein sicheres Nebeneinander. Ein Überholversuch sollte erst fortgesetzt werden, wenn Raum und Position dafür tatsächlich gegeben sind.',
+  'Der gewählte Bremspunkt ließ zu wenig Reserve, um das Fahrzeug sicher zu verzögern und die Kurve kontrolliert zu durchfahren. Künftig ist der Anhalteweg an Tempo, Grip und Verkehr anzupassen.',
+  'Der Versuch, die Position unmittelbar zurückzugewinnen, erfolgte ohne ausreichende Vorbereitung. Nach einem Positionsverlust ist zunächst eine sichere Ausgangslage für einen neuen Angriff herzustellen.',
+  'Der Abstand zum vorausfahrenden Fahrzeug wurde nicht ausreichend berücksichtigt. Mehr Sicherheitsreserve verbessert Reaktionszeit und Kontrolle, besonders beim Bremsen und bei wechselnder Geschwindigkeit.',
+  'Die gefahrene Linie war für die übrigen Fahrzeuge im Verkehr nicht klar vorhersehbar. Bitte eine eindeutige Linie wählen und Änderungen so früh ankündigen, dass andere darauf reagieren können.',
+  'Der zusätzliche Spurwechsel auf der Geraden brachte keinen notwendigen Sicherheitsgewinn und erschwerte die Einschätzung des Fahrzeugs. Künftig die Linie ruhig halten und Richtungswechsel auf das Erforderliche beschränken.',
+  'Der mögliche Positions- oder Zeitgewinn wurde höher gewichtet als die absehbare Gefahr des Manövers. Eine kurze Einschätzung der Folgen für alle Beteiligten hätte hier eine kontrolliertere Wahl ermöglicht.',
+  'Die Annäherung an die Kurve ließ den möglichen besseren Ausgang und die anschließende Beschleunigung außer Acht. Nicht nur der Einlenkpunkt, sondern auch Traktion und Platz am Kurvenausgang gehören zur Manöverplanung.',
+  'Das Einlenken erfolgte neben einem anderen Fahrzeug zu abrupt und ließ zu wenig Raum für ein kontrolliertes Nebeneinander. In solchen Situationen ist die Lenkbewegung dosiert auszuführen und die Fahrzeugbreite einzukalkulieren.',
+  'Vor dem Überholversuch wurden Position, Abstand und mögliche Ausweichräume nicht ausreichend vorbereitet. Ein Angriff sollte aus einer stabilen Annäherung entstehen, nicht aus einer kurzfristigen Richtungs- oder Bremskorrektur.',
+  'Die Fahrzeug- und Reifensituation erforderte eine vorsichtigere Einschätzung von Grip und Bremsverhalten. Das Tempo und die Manöver müssen an den tatsächlichen Zustand angepasst werden, nicht an ideale Bedingungen.',
+  'Die erkennbare Gefahrensituation verlangte eine frühere Reaktion. Bei eingeschränkter Sicht, einem querstehenden Fahrzeug oder plötzlich verändertem Verkehr hat die sichere Kontrolle Vorrang vor der Position.',
+  'Die Beschleunigung führte in eine Lücke, deren Größe und Stabilität für ein sicheres Einordnen nicht ausreichten. Vor dem Gasgeben muss feststehen, dass der verfügbare Raum bis zum Abschluss des Manövers bestehen bleibt.',
+  'Hinter einem langsameren Fahrzeug wurde zu früh eine riskante Lösung gesucht. Geduld schafft Gelegenheit, den Abstand und die Linie zu prüfen und einen Überholversuch mit besseren Erfolgsaussichten einzuleiten.',
+  'Die Geschwindigkeit beim Einlenken war für Kurvenradius, Grip und Verkehr zu hoch angesetzt. Ein früheres Anpassen des Tempos erhält die Kontrolle und verhindert, dass andere Fahrzeuge durch eine weite Linie gefährdet werden.',
+  'Beim Manöver blieb der Bereich im toten Winkel unzureichend berücksichtigt. Vor einem Spurwechsel oder Einlenken ist zu prüfen, ob sich dort ein Fahrzeug befindet; bei Unsicherheit ist die bisherige Linie beizubehalten.',
+  'Im Positionskampf wurde dem anderen Fahrzeug wiederholt zu wenig Raum gelassen. Eine Position darf verteidigt werden, aber nicht dadurch, dass ein bereits belegter Streckenbereich geschlossen wird.',
+  'Der Fehler des vorausfahrenden Fahrzeugs erforderte eine angepasste Reaktion, nicht ein unüberlegtes Folgen oder Ausnutzen der Situation. Abstand herstellen und den tatsächlichen Verlauf abwarten, bevor ein neues Manöver begonnen wird.',
+  'Der Angriff wurde erst nach dem Bremspunkt eingeleitet und war dadurch nicht mehr zuverlässig kontrollierbar. Überholentscheidungen müssen so früh fallen, dass Bremsen, Einlenken und Raumaufteilung sicher bleiben.',
+  'Die gewählte Linie war vermeidbar ungünstig und erschwerte eine kontrollierte Durchfahrt. Künftig ist eine Linie zu wählen, die zum Verkehr passt und sowohl Einlenken als auch Kurvenausgang berücksichtigt.',
+  'Die Zahl und Position der Fahrzeuge im Umfeld wurden nicht ausreichend in die Entscheidung einbezogen. In dichtem Verkehr sind größere Reserven und besonders klare, vorhersehbare Bewegungen erforderlich.',
+  'Der Positionsverlust führte zu einer unnötigen unmittelbaren Gegenreaktion. Ein Rückstand lässt sich später angreifen; zunächst sind Fahrzeugkontrolle und eine sichere Annäherung wiederherzustellen.',
+  'Nach dem eigenen Fahrfehler wurde die Bewegung nicht ausreichend an die Fahrzeuge in der Nähe angepasst. Beim Wiederaufnehmen der Linie muss zuerst geprüft werden, ob dadurch jemand gebremst oder aus dem Weg gedrängt wird.',
+  'Die Entscheidung berücksichtigte die aktuelle Rennphase und die damit verbundenen Risiken nicht ausreichend. In Startphase, Neutralisierung und Rennende sind Situation und mögliche Folgen besonders sorgfältig abzuwägen.',
+  'Die Reaktion im Zweikampf verschärfte die Situation, ohne einen sportlichen Vorteil zu schaffen. Auch unter Druck sind klare, sachliche Fahrentscheidungen und ein respektvoller Umgang einzuhalten.',
+  'Die Abstimmung in der Team- oder Verkehrssituation war nicht eindeutig genug, um Missverständnisse zu vermeiden. Künftige Anweisungen und Bewegungen müssen rechtzeitig und klar kommuniziert werden.',
+  'Ein wiederkehrendes Muster vorschneller Entscheidungen wurde trotz der bisherigen Hinweise erneut sichtbar. Erwartet wird eine konsequente Verbesserung bei Übersicht, Geduld und der Einschätzung des Risikos im Zweikampf.'
+];
 const DECISIONS = [
   "Keine weitere Untersuchung erforderlich","Fall untersucht – keine Strafe",
   "Mündliche Verwarnung","Schriftliche Verwarnung (Reprimand)",
@@ -1740,7 +1771,7 @@ const PAGE_TIERS={
   'team-portals':2,
   'team-portal':2,
   'database-kb':1,
-  warningform:2,
+  warningform:1,
   rulebook:2,
   manage:3,
   hr:3,
@@ -2741,7 +2772,7 @@ function pageCaseForm(existing){
         <button class="btn primary" onclick="saveCase('${c.id||''}', false)">${isNew?'Akte anlegen':'Akte speichern'}</button>
         <button class="btn" onclick="saveCase('${c.id||''}', true)">Speichern &amp; schließen</button>
         ${isNew&&currentTier()<3?`<button class="btn gold" onclick="saveNewCaseAndSubmit('review')">Speichern &amp; zur Prüfung einsenden</button><button class="btn gold" onclick="saveNewCaseAndSubmit('signature')">Speichern &amp; zur Unterschrift einsenden</button>`:''}
-        ${!isNew? `<button class="btn gold" ${caseBundleAllowed(c)?'':'disabled title="Erst nach Freigabe verfügbar"'} onclick="downloadCaseBundle('${c.id}')">${caseBundleAllowed(c)?'Gesamte Akte als PDF erstellen':'Gesamtakte nach Freigabe verfügbar'}</button>${!c.processCode&&currentTier()>=2?`<button class="btn gold" onclick="go('warningform','${c.id}')">Verwarnung setzen</button>`:''}${!c.processCode?`<button class="btn gold" onclick="openTier3EscalationDialog('${c.id}')">Fall weiterleiten</button>`:''}<button class="btn" onclick="sendCaseDiscordNotification('${c.id}')">An Discord senden</button>` : ''}
+        ${!isNew? `<button class="btn gold" ${caseBundleAllowed(c)?'':'disabled title="Erst nach Freigabe verfügbar"'} onclick="downloadCaseBundle('${c.id}')">${caseBundleAllowed(c)?'Gesamte Akte als PDF erstellen':'Gesamtakte nach Freigabe verfügbar'}</button>${currentTier()>=1&&caseCanAddWarning(c)?`<button class="btn gold" onclick="go('warningform','${c.id}')">Verwarnung setzen</button>`:''}${!c.processCode?`<button class="btn gold" onclick="openTier3EscalationDialog('${c.id}')">Fall weiterleiten</button>`:''}<button class="btn" onclick="sendCaseDiscordNotification('${c.id}')">An Discord senden</button>` : ''}
         ${!isNew&&currentTier()>=3? `<button class="btn danger" onclick="deleteCase('${c.id}')">Akte / Vorgang endgültig löschen</button>` : ''}
       </div>
       ${!isNew ? `<div class="sectiontitle">Verwarnungen in dieser Akte</div>${c.warningDocuments?.length ? `<table><thead><tr><th>Datum</th><th>Kategorie</th><th>Fahrer</th><th></th></tr></thead><tbody>${c.warningDocuments.map((warning,index)=>`<tr><td>${fmtDate(warning.createdAt)}</td><td>${esc(warning.category)}</td><td>${esc(warning.driverName||'—')}</td><td><button class="btn small gold" onclick="printWarning('${c.id}',${index})">PDF öffnen</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Noch keine schriftliche Verwarnung in dieser Akte abgelegt.</div>'}` : ''}
@@ -3730,30 +3761,46 @@ async function saveDocumentClosureRoute(caseId){
   render();
 }
 
+function caseCanAddWarning(c){
+  return Boolean(c)
+    && c.archiveWorkflow?.status!=='archived'
+    && c.status!=='Archiviert'
+    && caseSubmissionFor(c.id)?.status!=='signed';
+}
 function warningTemplate(caseId, categoryIndex){
   const c=DB.cases.find(item=>item.id===caseId), driver=driverById(c?.driverInvolved), team=teamById(c?.teamInvolved);
-  return `Hiermit wird ${driverName(driver)||'[Fahrername]'} (${team?.name||'[Team]'}) für den Vorfall in ${c?.event||'[Event]'} schriftlich verwarnt.\n\nFestgestellter Verstoß: ${WARNING_CATEGORIES[categoryIndex]||WARNING_CATEGORIES[0]}\n\n${WARNING_TEXT}\n\nDie Verwarnung wird zur Steward-Akte ${c?.stw||'[Aktennummer]'} genommen. Weitere gleichartige Verstöße können zu einer verschärften sportlichen Bewertung führen.`;
+  const category=WARNING_CATEGORIES[categoryIndex]||WARNING_CATEGORIES[0];
+  const text=WARNING_TEXTS[categoryIndex]||WARNING_TEXTS[0];
+  const session=[c?.sessionType,c?.incidentLap].filter(Boolean).join(' · ');
+  return `Schriftliche Verwarnung für ${driver?driverName(driver):'[Fahrername]'} (${team?.name||'[Team]'}).\n\nAnlass: ${c?.event||'[Event]'}${session?` · ${session}`:''}\nAktenzeichen: ${c?.stw||'[Aktennummer]'}\n\nKategorie: ${category}\n\n${text}\n\nDie Maßnahme wird in der Steward-Akte dokumentiert.`;
 }
 function pageWarningForm(caseId){
   const c=DB.cases.find(item=>item.id===caseId); if(!c) return '<div class="empty"><b>Akte nicht gefunden</b></div>';
+  if(!caseCanAddWarning(c)) return '<div class="empty"><b>Diese Akte ist unterschrieben oder endgültig archiviert und kann nicht mehr geändert werden.</b></div>';
   const driver=driverById(c.driverInvolved), team=teamById(c.teamInvolved);
-  return `<div class="pagehead"><div><div class="eyebrow">${esc(c.stw)} · Schriftliche Maßnahme</div><h1>Verwarnung setzen</h1></div><div class="actions"><button class="btn" onclick="go('caseform','${c.id}')">← Zur Akte</button></div></div><div class="panel"><h2>Schriftliche <b>Verwarnung</b></h2><p style="color:var(--grey);margin-top:-4px;">Wähle eine Kategorie. Der Text wird automatisch vorbereitet und kann vor dem PDF-Erstellen angepasst werden.</p><div class="grid cols-3"><div class="field"><label>Betroffener Fahrer</label><input id="w_driver" type="text" value="${esc(driverName(driver))}" placeholder="Fahrername"></div><div class="field"><label>Team</label><input id="w_team" type="text" value="${esc(team?.name||'')}" placeholder="Team"></div><div class="field"><label>Datum</label><input id="w_date" type="date" value="${today()}"></div></div><div class="field"><label>Kategorie des Mangels an Rennintelligenz</label><select id="w_category" onchange="updateWarningTemplate('${c.id}')">${WARNING_CATEGORIES.map((item,index)=>`<option value="${index}">${String(index+1).padStart(2,'0')} · ${esc(item)}</option>`).join('')}</select></div><div class="field"><label>Verwarnungstext</label><textarea id="w_text" style="min-height:260px;">${esc(warningTemplate(c.id,0))}</textarea></div><div class="grid cols-2"><div class="field"><label>Vorsitzender Steward</label><input id="w_steward" type="text" placeholder="Name des Stewards"></div><div class="field"><label>Zusätzliche Notiz (optional)</label><input id="w_note" type="text" placeholder="z. B. Hinweis im Fahrerbriefing"></div></div><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px;"><button class="btn gold" onclick="createWarningPdf('${c.id}')">PDF erstellen</button><button class="btn primary" onclick="saveWarning('${c.id}')">Verwarnung in Akte speichern</button></div></div>`;
+  return `<div class="pagehead"><div><div class="eyebrow">${esc(c.stw)} · Schriftliche Maßnahme</div><h1>Verwarnung setzen</h1></div><div class="actions"><button class="btn" onclick="go('caseform','${c.id}')">← Zur Akte</button></div></div><div class="panel"><h2>Schriftliche <b>Verwarnung</b></h2><p style="color:var(--grey);margin-top:-4px;">Alle Tier-Stufen können eine Verwarnung in dieser Akte dokumentieren. Wähle eine Kategorie; der individuell formulierte Text lässt sich vor dem Speichern anpassen.</p><div class="grid cols-3"><div class="field"><label>Betroffener Fahrer</label><input id="w_driver" type="text" value="${esc(driverName(driver)==='—'?'':driverName(driver))}" placeholder="Fahrername"></div><div class="field"><label>Team</label><input id="w_team" type="text" value="${esc(team?.name||'')}" placeholder="Team"></div><div class="field"><label>Datum</label><input id="w_date" type="date" value="${today()}"></div></div><div class="field"><label>Kategorie</label><select id="w_category" onchange="updateWarningTemplate('${c.id}')">${WARNING_CATEGORIES.map((item,index)=>`<option value="${index}">${String(index+1).padStart(2,'0')} · ${esc(item)}</option>`).join('')}</select></div><div class="field"><label>Verwarnungstext</label><textarea id="w_text" style="min-height:260px;">${esc(warningTemplate(c.id,0))}</textarea></div><div class="grid cols-2"><div class="field"><label>Vorsitzender Steward</label><input id="w_steward" type="text" placeholder="Name des Stewards"></div><div class="field"><label>Zusätzliche Notiz (optional)</label><input id="w_note" type="text" placeholder="z. B. Hinweis im Fahrerbriefing"></div></div><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px;"><button class="btn gold" onclick="createWarningPdf('${c.id}')">PDF erstellen</button><button class="btn primary" onclick="saveWarning('${c.id}')">Verwarnung in Akte speichern</button></div></div>`;
 }
 function updateWarningTemplate(caseId){ const category=parseInt(document.getElementById('w_category')?.value||0,10); const text=document.getElementById('w_text'); if(text) text.value=warningTemplate(caseId,category); }
 function warningFromForm(caseId){ const category=parseInt(document.getElementById('w_category')?.value||0,10); return {id:uid(),category:WARNING_CATEGORIES[category]||WARNING_CATEGORIES[0],driverName:document.getElementById('w_driver')?.value.trim()||'',teamName:document.getElementById('w_team')?.value.trim()||'',createdAt:document.getElementById('w_date')?.value||today(),text:document.getElementById('w_text')?.value.trim()||'',steward:document.getElementById('w_steward')?.value.trim()||'',note:document.getElementById('w_note')?.value.trim()||'',caseId}; }
 function warningDocumentHtml(c,warning){ return `<div class="doc"><div class="doc-head"><div><div class="t1">ZFC <span>RACING</span></div><div class="t2">Schriftliche Verwarnung · Steward Office</div></div><div class="stw">${esc(c.stw)}</div></div><p style="font-size:12px;color:#666;">${esc(c.event||'—')} · ${esc(c.sessionType||'—')} · ${esc(warning.createdAt||today())}</p><h3>Schriftliche Verwarnung</h3><table><tr><td class="k">Fahrer</td><td>${esc(warning.driverName||'—')}</td></tr><tr><td class="k">Team</td><td>${esc(warning.teamName||'—')}</td></tr><tr><td class="k">Kategorie</td><td>${esc(warning.category)}</td></tr><tr><td class="k">Aktennummer</td><td>${esc(c.stw)}</td></tr></table><p>${nl2br(warning.text)||'—'}</p>${warning.note?`<h3>Zusätzliche Notiz</h3><p>${nl2br(warning.note)}</p>`:''}<div class="sig"><div class="sigbox"><div class="sigline">${esc(warning.steward)||'—'}<br>Vorsitzender Steward</div></div><div class="sigbox"><div class="sigline">${esc(warning.driverName)||'—'}<br>Fahrer</div></div></div><div class="foot">ZFC RACING STEWARD-SYSTEM // Erstellt am ${fmtDateTime(Date.now())}</div></div>`; }
 function createWarningPdf(caseId){ const c=DB.cases.find(item=>item.id===caseId); if(c) printDoc(warningDocumentHtml(c,warningFromForm(caseId))); }
 async function saveWarning(caseId){
-  if(currentTier()<2){ showAccessNotice('Schriftliche Maßnahmen dürfen nur durch Tier 2 oder eine höhere berechtigte Prüfstufe vorbereitet werden.'); return; }
+  if(currentTier()<1){ showAccessNotice('Zum Setzen einer Verwarnung ist ein gültiges Tier-Profil erforderlich.'); return; }
   const c=DB.cases.find(item=>item.id===caseId);
   if(!c) return;
   const actorId=AUTH.profile?.id||AUTH.session?.user?.id||'';
-  if(c.processCode||c.createdById===actorId){
-    showAccessNotice('Eine Verwarnung benötigt eine unabhängige Prüfung. Eigene oder bereits workflowgebundene Akten können hier nicht direkt sanktioniert werden.');
+  if(!actorId){
+    showAccessNotice('Zum Speichern einer Verwarnung ist eine gültige Anmeldung erforderlich.');
+    return;
+  }
+  if(!caseCanAddWarning(c)){
+    showAccessNotice('Unterschriebene oder endgültig archivierte Akten sind schreibgeschützt.');
     return;
   }
   const warning=warningFromForm(caseId);
   if(!warning.driverName||!warning.text){ alert('Bitte Fahrer und Verwarnungstext ausfüllen.'); return; }
+  warning.createdById=actorId;
+  warning.createdByTier=currentTier();
   c.warningDocuments=Array.isArray(c.warningDocuments)?c.warningDocuments:[];
   c.warningDocuments.push(warning);
   c.updatedAt=Date.now();
